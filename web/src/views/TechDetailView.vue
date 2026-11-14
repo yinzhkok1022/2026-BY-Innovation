@@ -2,9 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchTech } from '../api'
+import { useFavorites } from '../stores/favorites'
 
 const route = useRoute()
 const router = useRouter()
+const favorites = useFavorites()
 
 const detail = ref(null)
 const notFound = ref(false)
@@ -30,6 +32,11 @@ const tech = computed(() => detail.value?.tech)
 const booth = computed(() => detail.value?.booth)
 const experts = computed(() => detail.value?.experts || [])
 const questions = computed(() => detail.value?.suggested_questions || [])
+const favorited = computed(() => !!tech.value && favorites.has(tech.value.id))
+
+function toggleFavorite() {
+  if (tech.value) favorites.toggle(tech.value.id)
+}
 </script>
 
 <template>
@@ -98,8 +105,8 @@ const questions = computed(() => detail.value?.suggested_questions || [])
             <ol>
               <li v-for="(q, i) in questions" :key="i">{{ q }}</li>
             </ol>
-            <button class="suggest-card__fav" title="收藏(即将上线)">
-              ☆ 收藏该技术
+            <button class="suggest-card__fav" :class="{ 'suggest-card__fav--on': favorited }" @click="toggleFavorite">
+              {{ favorited ? '★ 已收藏' : '☆ 收藏该技术' }}
             </button>
           </section>
         </aside>
@@ -304,5 +311,11 @@ const questions = computed(() => detail.value?.suggested_questions || [])
 .suggest-card__fav:hover {
   background: #6d5bd0;
   color: #fff;
+}
+
+.suggest-card__fav--on {
+  background: #6d5bd0;
+  color: #fff;
+  border-color: #6d5bd0;
 }
 </style>

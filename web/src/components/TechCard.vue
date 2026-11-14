@@ -1,9 +1,20 @@
 <script setup>
+import { computed } from 'vue'
+import { useFavorites } from '../stores/favorites'
+
 const props = defineProps({
   card: { type: Object, required: true },
 })
 
 const emit = defineEmits(['detail', 'favorite'])
+
+const favorites = useFavorites()
+const favorited = computed(() => favorites.has(props.card.tech_id))
+
+function onFavorite() {
+  favorites.toggle(props.card.tech_id)
+  emit('favorite', props.card.tech_id)
+}
 
 const gradients = [
   'linear-gradient(135deg, #2563eb, #7b5cff)',
@@ -31,10 +42,10 @@ const badgeColors = { 1: '#f5a623', 2: '#8b93a7', 3: '#e8843c' }
       <span class="tech-card__initial">{{ initial }}</span>
       <button
         class="tech-card__fav"
-        :title="card.favorited ? '取消收藏' : '收藏'"
-        @click="emit('favorite', card.tech_id)"
+        :title="favorited ? '取消收藏' : '收藏'"
+        @click="onFavorite"
       >
-        <svg viewBox="0 0 24 24" :class="['fav-icon', { 'fav-icon--on': card.favorited }]" aria-hidden="true">
+        <svg viewBox="0 0 24 24" :class="['fav-icon', { 'fav-icon--on': favorited }]" aria-hidden="true">
           <path d="M12 4l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 9.7l5.4-.8z" />
         </svg>
       </button>
