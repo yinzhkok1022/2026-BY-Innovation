@@ -4,6 +4,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.data_store import load_library
+from app.recommend import recommend
+from app.routers import library
+from app.schemas import RecommendRequest, RecommendResponse
 
 
 @asynccontextmanager
@@ -20,6 +24,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(library.router)
+
+
+@app.post("/api/recommend", response_model=RecommendResponse)
+async def api_recommend(body: RecommendRequest):
+    return await recommend(body.query, load_library())
 
 
 @app.get("/api/health")
