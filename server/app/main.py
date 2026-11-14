@@ -1,7 +1,18 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="创新技术展 AI 导航原型")
+from app.config import settings
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings.validate_llm_ready()
+    yield
+
+
+app = FastAPI(title="创新技术展 AI 导航原型", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
