@@ -3,10 +3,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchTech } from '../api'
 import { useFavorites } from '../stores/favorites'
+import { useChat } from '../stores/chat'
+import ChatPanel from '../components/ChatPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
 const favorites = useFavorites()
+const chat = useChat()
 
 const detail = ref(null)
 const notFound = ref(false)
@@ -108,10 +111,15 @@ function toggleFavorite() {
             <button class="suggest-card__fav" :class="{ 'suggest-card__fav--on': favorited }" @click="toggleFavorite">
               {{ favorited ? '★ 已收藏' : '☆ 收藏该技术' }}
             </button>
+            <button class="suggest-card__ask" @click="chat.openPanel({ id: tech.id, name: tech.name })">
+              💬 有问题?问 AI
+            </button>
           </section>
         </aside>
       </div>
     </template>
+
+    <ChatPanel />
   </div>
 </template>
 
@@ -317,5 +325,21 @@ function toggleFavorite() {
   background: #6d5bd0;
   color: #fff;
   border-color: #6d5bd0;
+}
+
+.suggest-card__ask {
+  margin-top: 10px;
+  width: 100%;
+  border: none;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  color: #fff;
+  border-radius: 999px;
+  padding: 10px 0;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.suggest-card__ask:hover {
+  filter: brightness(1.08);
 }
 </style>

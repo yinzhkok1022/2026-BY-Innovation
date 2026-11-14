@@ -3,8 +3,11 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchBooths, fetchHotTags, fetchTechs, recommend } from '../api'
 import TechCard from '../components/TechCard.vue'
+import ChatPanel from '../components/ChatPanel.vue'
+import { useChat } from '../stores/chat'
 
 const router = useRouter()
+const chat = useChat()
 
 const query = ref('')
 const searching = ref(false)
@@ -167,8 +170,10 @@ function goDetail(techId) {
       <section class="rail-card rail-card--chat">
         <h4 class="rail-card__title">💬 还有其他问题?</h4>
         <p class="rail-card__chat-tip">欢迎随时向我提问~</p>
-        <button class="rail-card__chat-btn">🤖 与我对话</button>
+        <button class="rail-card__chat-btn" @click="chat.openPanel()">🤖 与我对话</button>
       </section>
     </aside>
+
+    <ChatPanel />
   </div>
 </template>
