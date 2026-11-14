@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+httpx
+openpyxl
+python-multipart
+pydantic-settings
+pytest
+pytest-asyncio
