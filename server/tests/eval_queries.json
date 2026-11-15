@@ -1,0 +1,14 @@
+[
+  { "query": "机器人自动化", "expected_tech_ids": ["T001"] },
+  { "query": "产线质检太慢,想用 AI 自动检测缺陷", "expected_tech_ids": ["T002"] },
+  { "query": "储能电站怎么管理电池", "expected_tech_ids": ["T003"] },
+  { "query": "有没有搞数据大屏的", "expected_tech_ids": ["T013"] },
+  { "query": "想给关键设备做预测性维护,减少停机", "expected_tech_ids": ["T006"] },
+  { "query": "屋顶光伏发电怎么提高自发自用比例", "expected_tech_ids": ["T011"] },
+  { "query": "新产线导入想先做仿真验证再上产线", "expected_tech_ids": ["T005"] },
+  { "query": "客户主数据太乱,想做数据质量治理", "expected_tech_ids": ["T016"] },
+  { "query": "仓库物料搬运想无人化,夜班人手不足", "expected_tech_ids": ["T017"] },
+  { "query": "内部服务台咨询量太大,想用数字员工", "expected_tech_ids": ["T019"] },
+  { "query": "排产全靠老师傅经验,想智能排产自动排", "expected_tech_ids": ["T004"] },
+  { "query": "会议纪要整理太费时间,想自动生成", "expected_tech_ids": ["T020"] }
+]

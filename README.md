@@ -1,0 +1,82 @@
+# 2026 跨部门创新技术展 · AI 智能导航平台(高保真原型)
+
+参观者用自然语言描述需求,后端把需求 + 模拟成果库交给 LLM(OpenAI 兼容,`MOCK_AI` 可切)做真实推荐;
+前端还原首页示意图,并提供技术详情、展台地图、全部技术、收藏、AI 连续对话与管理后台 Excel 导入闭环。
+
+- 设计文档:`docs/superpowers/specs/2026-11-14-ai-expo-prototype-design.md`
+- 实施计划:`docs/superpowers/plans/2026-11-14-ai-expo-prototype.md`
+
+## 目录结构
+
+```
+web/       Vue 3 + Vite 前端(参观端 + 管理后台)
+server/    FastAPI 后端(LLM 适配、推荐编排、库查询、导入、评测)
+data/      模拟成果库 JSON(20 条技术 / 10 个展台 / 12 位专家 / 部门字典)
+```
+
+## 启动步骤
+
+### 后端(Python ≥ 3.10)
+
+```bash
+cd server
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt   # Linux/macOS: .venv/bin/pip
+.venv/Scripts/uvicorn app.main:app --port 8000  # Linux/macOS: .venv/bin/uvicorn
+```
+
+健康检查:<http://127.0.0.1:8000/api/health>
+
+### 前端(Node ≥ 20)
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+打开 <http://localhost:5173>(`/api` 已代理到 8000,无需额外配置)。
+
+## LLM 配置与 MOCK 开关
+
+复制 `server/.env.example` 为 `server/.env`(该文件已被 gitignore,不要提交):
+
+```ini
+MOCK_AI=true          # true=完全离线演示,不调用真实 LLM;false=真实调用
+LLM_BASE_URL=         # OpenAI 兼容接口地址,如 https://api.example.com/v1
+LLM_API_KEY=          # 公司批准的 API Key
+LLM_MODEL=            # 模型名称
+```
+
+- `MOCK_AI=true`(默认):推荐/对话返回预设结果,任何时刻都可点击演示。
+- `MOCK_AI=false` 但未配置 `LLM_API_KEY`:后端启动时直接报错,不会静默降级。
+- LLM 只负责"选哪些技术 + 推荐理由文案";展台、部门、专家等结构化事实一律读自 `data/` JSON,
+  LLM 返回的未知编号会被丢弃(防幻觉)。
+
+## 评测脚本
+
+```bash
+cd server
+.venv/Scripts/python scripts/run_eval.py
+```
+
+逐条输出 12 条典型查询的 期望命中 / 实际前3 / 命中结果,并汇总 `hit@3`。
+MOCK 模式用于验证推荐管道确定性(预期 100%);真实 LLM 模式用于度量推荐质量、迭代提示词。
+
+## 测试
+
+```bash
+cd server && .venv/Scripts/python -m pytest tests/ -v   # 后端 31 项测试
+cd web && npm test                                      # 前端收藏 store(vitest)
+```
+
+## 模拟数据说明
+
+`data/` 下四个 JSON 文件由后端启动加载,管理后台 Excel 导入合并后写回:
+
+- `techs.json`:20 条技术成果,T001–T003 与示意图逐字一致
+- `booths.json`:10 个展台(含展台地图 SVG 坐标 x/y/w/h)
+- `experts.json`:12 位驻场专家
+- `departments.json`:部门字典(导入新部门会自动收录)
+
+测试需要隔离数据目录时,设置环境变量 `INNOVATION_DATA_DIR` 指向副本目录即可。
