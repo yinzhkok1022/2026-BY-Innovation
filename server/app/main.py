@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.data_store import load_library
 from app.recommend import recommend
-from app.routers import chat, library, tech
+from app.routers import admin, chat, library, tech
 from app.schemas import RecommendRequest, RecommendResponse
 
 
@@ -28,6 +28,7 @@ app.add_middleware(
 app.include_router(library.router)
 app.include_router(tech.router)
 app.include_router(chat.router)
+app.include_router(admin.router)
 
 
 @app.post("/api/recommend", response_model=RecommendResponse)

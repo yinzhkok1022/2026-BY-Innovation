@@ -1,0 +1,51 @@
+"""管理后台接口:模板下载、导入校验、导入合并。"""
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from app.data_store import load_library
+from app.importer import commit_rows, generate_template, parse_workbook, validate_rows
+
+router = APIRouter()
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class CommitRow(BaseModel):
+    row_id: int
+    sheet: str
+    status: str
+    errors: list[str] = Field(default_factory=list)
+    data: dict
+
+
+class CommitRequest(BaseModel):
+    rows: list[CommitRow]
+
+
+@router.get("/api/admin/template")
+def download_template():
+    return Response(
+        content=generate_template(),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": "attachment; filename=innovation-template.xlsx"},
+    )
+
+
+@router.post("/api/admin/import/validate")
+async def import_validate(file: UploadFile = File(...)):
+    content = await file.read()
+    try:
+        parsed = parse_workbook(content)
+    except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合模板"返回
+        raise HTTPException(status_code=400, detail="文件解析失败,请使用下载的标准模板上传") from exc
+    return validate_rows(load_library(), parsed)
+
+
+@router.post("/api/admin/import/commit")
+def import_commit(body: CommitRequest):
+    return commit_rows(
+        load_library(),
+        [row.model_dump() for row in body.rows if row.status != "error"],
+    )
