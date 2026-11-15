@@ -56,10 +56,41 @@ body {
 
 /* ---------- 首页布局 ---------- */
 
+/* 首页内容区为浅色(示意图风格);body 深色底供其余页面沿用 */
 .home {
+  position: relative;
+  min-height: 100vh;
+  background: linear-gradient(180deg, #eef1ff 0%, #e6eaff 100%);
+}
+
+/* 顶部主视觉背景层:左侧深紫渐变过渡到右侧展馆实景照片,底部淡入浅色内容区 */
+.home__hero-bg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 430px;
+  background:
+    linear-gradient(90deg, rgba(18, 22, 66, 0.96) 0%, rgba(24, 28, 84, 0.9) 38%, rgba(24, 28, 84, 0) 74%),
+    url('../img/hero-hall.jpg') right top / cover no-repeat,
+    linear-gradient(120deg, #1b2a6b 0%, #0e1638 55%, #3b2a86 100%);
+}
+
+.home__hero-bg::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 110px;
+  background: linear-gradient(180deg, rgba(238, 241, 255, 0) 0%, #eef1ff 96%);
+}
+
+.home__content {
+  position: relative;
   display: flex;
   gap: 24px;
-  padding: 20px 28px 40px;
+  padding: 0 28px 40px;
 }
 
 .home__main {
@@ -67,12 +98,14 @@ body {
   min-width: 0;
 }
 
+/* 右栏首卡与搜索框大致齐平(示意图布局) */
 .home__rail {
   width: 300px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
+  padding-top: 252px;
 }
 
 /* ---------- Hero ---------- */
@@ -81,28 +114,14 @@ body {
   display: flex;
   align-items: center;
   gap: 28px;
-  border-radius: 20px;
-  padding: 34px 40px;
-  background:
-    radial-gradient(circle at 12% 20%, rgba(123, 92, 255, 0.45), transparent 42%),
-    radial-gradient(circle at 85% 80%, rgba(76, 111, 255, 0.35), transparent 45%),
-    linear-gradient(120deg, #1b2a6b 0%, #0e1638 55%, #3b2a86 100%);
-  overflow: hidden;
+  padding: 40px 12px 0;
 }
 
 .hero__chip {
-  width: 96px;
-  height: 96px;
+  width: 200px;
+  height: auto;
   flex-shrink: 0;
-  border-radius: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 34px;
-  font-weight: 800;
-  color: #fff;
-  background: linear-gradient(135deg, #2563eb, #7b5cff);
-  box-shadow: 0 0 40px rgba(123, 92, 255, 0.65);
+  mix-blend-mode: screen;
 }
 
 .hero__text h1 {
@@ -134,8 +153,8 @@ body {
   background: #ffffff;
   border-radius: 999px;
   padding: 10px 12px 10px 24px;
-  margin: 20px 0 24px;
-  box-shadow: 0 8px 24px rgba(20, 35, 110, 0.35);
+  margin: 28px 4px 26px;
+  box-shadow: 0 8px 24px rgba(20, 35, 110, 0.28);
 }
 
 .search-bar__spark {
@@ -176,9 +195,10 @@ body {
 /* ---------- 结果面板 ---------- */
 
 .results-panel {
-  background: #f6f7ff;
+  background: #ffffff;
   border-radius: 20px;
   padding: 22px;
+  box-shadow: 0 2px 12px rgba(30, 45, 110, 0.08);
 }
 
 .results-panel__header {
@@ -298,31 +318,6 @@ body {
   text-decoration: underline;
 }
 
-.booth-mini {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 8px;
-}
-
-.booth-mini__cell {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 34px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #2b3a8f;
-  text-decoration: none;
-  background: linear-gradient(135deg, #dfe6ff, #ece4ff);
-  transition: transform 0.15s, box-shadow 0.15s;
-}
-
-.booth-mini__cell:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 10px rgba(76, 111, 255, 0.3);
-}
-
 .hot-tags {
   display: flex;
   flex-wrap: wrap;
@@ -330,7 +325,22 @@ body {
 }
 
 .rail-card--chat {
+  position: relative;
+  overflow: hidden;
   background: linear-gradient(150deg, #eaf1ff, #f0eaff);
+}
+
+.rail-card__mascot {
+  position: absolute;
+  right: -8px;
+  bottom: 0;
+  width: 124px;
+  pointer-events: none;
+}
+
+.rail-card--chat .rail-card__title,
+.rail-card--chat .rail-card__chat-tip {
+  padding-right: 112px;
 }
 
 .rail-card__chat-tip {
@@ -340,15 +350,15 @@ body {
 }
 
 .rail-card__chat-btn {
-  width: 100%;
   border: none;
   border-radius: 999px;
-  padding: 11px 0;
+  padding: 11px 30px;
   font-size: 15px;
   font-weight: 600;
   color: #fff;
   cursor: pointer;
   background: linear-gradient(90deg, var(--primary), var(--accent));
+  box-shadow: 0 4px 14px rgba(76, 111, 255, 0.35);
 }
 
 .rail-card__chat-btn:hover {

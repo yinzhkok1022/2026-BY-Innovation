@@ -12,5 +12,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     setupFiles: ['src/components/__tests__/setup.js'],
+    // e2e/ 是 Playwright 用例(npm run e2e),不交给 vitest 收集
+    exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**'],
   },
 })

@@ -11,10 +11,7 @@ const navItems = [
 <template>
   <aside class="side-nav">
     <div class="side-nav__brand">
-      <svg viewBox="0 0 40 40" class="side-nav__logo" aria-hidden="true">
-        <polygon points="20,3 35,11.5 35,28.5 20,37 5,28.5 5,11.5" fill="none" stroke="#7ea0ff" stroke-width="2" />
-        <text x="20" y="25" text-anchor="middle" font-size="14" font-weight="700" fill="#cdd9ff">AI</text>
-      </svg>
+      <img class="side-nav__logo" src="../assets/img/logo.png" alt="" aria-hidden="true" />
       <div class="side-nav__brand-text">Innovation Expo<br />2026</div>
     </div>
     <nav class="side-nav__menu">
@@ -26,11 +23,15 @@ const navItems = [
       </router-link>
     </nav>
     <div class="side-nav__slogan">探索创新<br />连接未来</div>
+    <img class="side-nav__skyline" src="../assets/img/skyline.png" alt="" aria-hidden="true" />
   </aside>
 </template>
 
 <style scoped>
 .side-nav {
+  position: sticky;
+  top: 0;
+  height: 100vh;
   width: 220px;
   flex-shrink: 0;
   display: flex;
@@ -38,9 +39,19 @@ const navItems = [
   background: linear-gradient(180deg, #1b2a6b 0%, var(--bg) 45%, #3b2a86 100%);
   border-right: 1px solid rgba(255, 255, 255, 0.08);
   padding: 28px 16px 20px;
-  position: sticky;
-  top: 0;
-  height: 100vh;
+  overflow: hidden;
+}
+
+.side-nav__skyline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 195px;
+  object-fit: cover;
+  object-position: bottom;
+  pointer-events: none;
 }
 
 .side-nav__brand {
@@ -52,8 +63,10 @@ const navItems = [
 }
 
 .side-nav__logo {
-  width: 56px;
+  width: 64px;
   height: 56px;
+  object-fit: contain;
+  mix-blend-mode: screen;
 }
 
 .side-nav__brand-text {
@@ -102,7 +115,10 @@ const navItems = [
 }
 
 .side-nav__slogan {
+  position: relative;
+  z-index: 1;
   margin-top: auto;
+  margin-bottom: 215px;
   font-size: 15px;
   font-weight: 600;
   line-height: 1.9;

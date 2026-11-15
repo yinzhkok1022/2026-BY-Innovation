@@ -1,6 +1,9 @@
 <script setup>
 import { computed } from 'vue'
 import { useFavorites } from '../stores/favorites'
+import photoT001 from '../assets/img/tech-t001.jpg'
+import photoT002 from '../assets/img/tech-t002.jpg'
+import photoT003 from '../assets/img/tech-t003.jpg'
 
 const props = defineProps({
   card: { type: Object, required: true },
@@ -10,6 +13,10 @@ const emit = defineEmits(['detail', 'favorite'])
 
 const favorites = useFavorites()
 const favorited = computed(() => favorites.has(props.card.tech_id))
+
+// 示意图裁剪照片仅覆盖前三项演示技术,其余技术回退渐变占位
+const techPhotos = { T001: photoT001, T002: photoT002, T003: photoT003 }
+const photo = techPhotos[props.card.tech_id] || ''
 
 function onFavorite() {
   favorites.toggle(props.card.tech_id)
@@ -39,7 +46,8 @@ const badgeColors = { 1: '#f5a623', 2: '#8b93a7', 3: '#e8843c' }
 <template>
   <article class="tech-card">
     <div class="tech-card__media" :style="{ background: gradient }">
-      <span class="tech-card__initial">{{ initial }}</span>
+      <img v-if="photo" class="tech-card__img" :src="photo" :alt="card.name" />
+      <span v-else class="tech-card__initial">{{ initial }}</span>
       <button
         class="tech-card__fav"
         :title="favorited ? '取消收藏' : '收藏'"
@@ -94,6 +102,13 @@ const badgeColors = { 1: '#f5a623', 2: '#8b93a7', 3: '#e8843c' }
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.tech-card__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .tech-card__initial {

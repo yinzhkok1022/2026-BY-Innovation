@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { fetchBooths, fetchHotTags, fetchTechs, recommend } from '../api'
 import TechCard from '../components/TechCard.vue'
 import ChatPanel from '../components/ChatPanel.vue'
+import BoothMiniMap from '../components/BoothMiniMap.vue'
 import { useChat } from '../stores/chat'
 
 const router = useRouter()
@@ -45,6 +46,11 @@ const browseCards = computed(() =>
 const displayCards = computed(() => (searched.value ? cards.value : browseCards.value))
 const panelTitle = computed(() => (searched.value ? '为你推荐以下技术' : '全部技术成果'))
 
+// 迷你地图图钉标记首个推荐结果所在展台
+const highlightBoothId = computed(() =>
+  searched.value && cards.value.length ? cards.value[0].booth_id : '',
+)
+
 async function onSearch() {
   const q = query.value.trim()
   if (!q) return
@@ -79,100 +85,98 @@ function goDetail(techId) {
 
 <template>
   <div class="home">
-    <div class="home__main">
-      <section class="hero">
-        <div class="hero__chip" aria-hidden="true">AI</div>
-        <div class="hero__text">
-          <h1>跨部门创新技术展</h1>
-          <h2>AI 智能推荐助手</h2>
-          <p>告诉我你感兴趣的技术,<br />为你推荐最合适的展台和技术!</p>
-        </div>
-      </section>
+    <div class="home__hero-bg" aria-hidden="true"></div>
 
-      <form class="search-bar" @submit.prevent="onSearch">
-        <span class="search-bar__spark" aria-hidden="true">✦</span>
-        <input
-          v-model="query"
-          class="search-bar__input"
-          type="text"
-          placeholder="告诉我你感兴趣的技术,例如:机器人自动化"
-        />
-        <button type="submit" class="search-bar__btn">智能推荐 →</button>
-      </form>
+    <div class="home__content">
+      <div class="home__main">
+        <section class="hero">
+          <img class="hero__chip" src="../assets/img/hero-chip.png" alt="" aria-hidden="true" />
+          <div class="hero__text">
+            <h1>跨部门创新技术展</h1>
+            <h2>AI 智能推荐助手</h2>
+            <p>告诉我你感兴趣的技术,<br />为你推荐最合适的展台和技术!</p>
+          </div>
+        </section>
 
-      <section class="results-panel">
-        <header class="results-panel__header">
-          <span class="results-panel__spark" aria-hidden="true">✦</span>
-          <h3>{{ panelTitle }}</h3>
-        </header>
+        <form class="search-bar" @submit.prevent="onSearch">
+          <span class="search-bar__spark" aria-hidden="true">✦</span>
+          <input
+            v-model="query"
+            class="search-bar__input"
+            type="text"
+            placeholder="告诉我你感兴趣的技术,例如:机器人自动化"
+          />
+          <button type="submit" class="search-bar__btn">智能推荐 →</button>
+        </form>
 
-        <div v-if="searching" class="skeleton-list">
-          <div v-for="i in 3" :key="i" class="skeleton-card">
-            <div class="skeleton-card__media" />
-            <div class="skeleton-card__lines">
-              <div class="skeleton-line skeleton-line--title" />
-              <div class="skeleton-line" />
-              <div class="skeleton-line skeleton-line--short" />
+        <section class="results-panel">
+          <header class="results-panel__header">
+            <span class="results-panel__spark" aria-hidden="true">✦</span>
+            <h3>{{ panelTitle }}</h3>
+          </header>
+
+          <div v-if="searching" class="skeleton-list">
+            <div v-for="i in 3" :key="i" class="skeleton-card">
+              <div class="skeleton-card__media" />
+              <div class="skeleton-card__lines">
+                <div class="skeleton-line skeleton-line--title" />
+                <div class="skeleton-line" />
+                <div class="skeleton-line skeleton-line--short" />
+              </div>
             </div>
           </div>
-        </div>
 
-        <div v-else-if="searched && cards.length === 0" class="empty-state">
-          <p>{{ message }}</p>
-          <div class="empty-state__tags">
-            <span
-              v-for="t in hotTags.slice(0, 6)"
+          <div v-else-if="searched && cards.length === 0" class="empty-state">
+            <p>{{ message }}</p>
+            <div class="empty-state__tags">
+              <span
+                v-for="t in hotTags.slice(0, 6)"
+                :key="t.tag"
+                class="tag-pill tag-pill--action"
+                @click="useTag(t.tag)"
+              >{{ t.tag }}</span>
+            </div>
+          </div>
+
+          <div v-else class="card-list">
+            <TechCard
+              v-for="card in displayCards"
+              :key="card.tech_id"
+              :card="card"
+              @detail="goDetail"
+              @favorite="() => {}"
+            />
+          </div>
+        </section>
+      </div>
+
+      <aside class="home__rail">
+        <section class="rail-card">
+          <h4 class="rail-card__title">📍 展台快速导航</h4>
+          <BoothMiniMap :booths="booths" :highlight-id="highlightBoothId" />
+          <router-link class="rail-card__link" to="/map">点击查看展台地图 →</router-link>
+        </section>
+
+        <section class="rail-card">
+          <h4 class="rail-card__title">🔥 热门技术标签</h4>
+          <div class="hot-tags">
+            <button
+              v-for="t in hotTags"
               :key="t.tag"
               class="tag-pill tag-pill--action"
               @click="useTag(t.tag)"
-            >{{ t.tag }}</span>
+            >{{ t.tag }}</button>
           </div>
-        </div>
+        </section>
 
-        <div v-else class="card-list">
-          <TechCard
-            v-for="card in displayCards"
-            :key="card.tech_id"
-            :card="card"
-            @detail="goDetail"
-            @favorite="() => {}"
-          />
-        </div>
-      </section>
+        <section class="rail-card rail-card--chat">
+          <img class="rail-card__mascot" src="../assets/img/mascot.png" alt="" aria-hidden="true" />
+          <h4 class="rail-card__title">💬 还有其他问题?</h4>
+          <p class="rail-card__chat-tip">欢迎随时向我提问~</p>
+          <button class="rail-card__chat-btn" @click="chat.openPanel()">与我对话</button>
+        </section>
+      </aside>
     </div>
-
-    <aside class="home__rail">
-      <section class="rail-card">
-        <h4 class="rail-card__title">📍 展台快速导航</h4>
-        <div class="booth-mini">
-          <router-link
-            v-for="b in booths"
-            :key="b.id"
-            :to="'/map?booth=' + b.id"
-            class="booth-mini__cell"
-          >{{ b.id }}</router-link>
-        </div>
-        <router-link class="rail-card__link" to="/map">点击查看展台地图 →</router-link>
-      </section>
-
-      <section class="rail-card">
-        <h4 class="rail-card__title">🔥 热门技术标签</h4>
-        <div class="hot-tags">
-          <button
-            v-for="t in hotTags"
-            :key="t.tag"
-            class="tag-pill tag-pill--action"
-            @click="useTag(t.tag)"
-          >{{ t.tag }}</button>
-        </div>
-      </section>
-
-      <section class="rail-card rail-card--chat">
-        <h4 class="rail-card__title">💬 还有其他问题?</h4>
-        <p class="rail-card__chat-tip">欢迎随时向我提问~</p>
-        <button class="rail-card__chat-btn" @click="chat.openPanel()">🤖 与我对话</button>
-      </section>
-    </aside>
 
     <ChatPanel />
   </div>
