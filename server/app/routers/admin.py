@@ -1,14 +1,16 @@
 """管理后台接口:模板下载、导入校验、导入合并。"""
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from app.auth import require_admin
 from app.data_store import load_library
 from app.importer import commit_rows, generate_template, parse_workbook, validate_rows
 from app.metrics import search_count
 
-router = APIRouter()
+# 全部管理接口默认要求登录;登录/登出/me 在 auth.router,不挂此依赖
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 

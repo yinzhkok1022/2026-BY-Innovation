@@ -59,16 +59,17 @@ def make_tech_row(**overrides):
     return [values[h] for h in HEADERS["tech"]]
 
 
-def upload(client, content, filename="导入.xlsx"):
+def upload(client, content, filename="导入.xlsx", headers=None):
     return client.post(
         "/api/admin/import/validate",
         files={"file": (filename, content,
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=headers,
     )
 
 
-async def test_template_has_verbatim_headers_and_example(client):
-    r = await client.get("/api/admin/template")
+async def test_template_has_verbatim_headers_and_example(client, admin_headers):
+    r = await client.get("/api/admin/template", headers=admin_headers)
     assert r.status_code == 200
     wb = openpyxl.load_workbook(io.BytesIO(r.content))
     assert wb.sheetnames == ["技术成果", "展台", "专家"]
@@ -82,14 +83,14 @@ async def test_template_has_verbatim_headers_and_example(client):
     assert tech_example[-1] == "A12"
 
 
-async def test_validate_catches_errors(client):
+async def test_validate_catches_errors(client, admin_headers):
     content = build_workbook(tech_rows=[
         make_tech_row(),                                   # 行1 合法
         make_tech_row(技术编号="T022", 技术名称=None),      # 行2 名称缺失
         make_tech_row(技术编号="T023", 展台编号="Z99"),     # 行3 展台不存在
         make_tech_row(技术编号="T021"),                     # 行4 与行1 重复
     ])
-    r = await upload(client, content)
+    r = await upload(client, content, headers=admin_headers)
     assert r.status_code == 200
     body = r.json()
     assert body["summary"]["error"] == 3
@@ -98,25 +99,26 @@ async def test_validate_catches_errors(client):
     assert statuses == ["ok", "error", "error", "error"]
 
 
-async def test_validate_warns_unknown_department(client):
+async def test_validate_warns_unknown_department(client, admin_headers):
     content = build_workbook(tech_rows=[make_tech_row(所属部门="未来技术部")])
-    body = (await upload(client, content)).json()
+    body = (await upload(client, content, headers=admin_headers)).json()
     assert body["summary"]["warning"] == 1
     assert body["rows"][0]["status"] == "warning"
     assert body["rows"][0]["data"]  # warning 行仍返回 data
 
 
-async def test_validate_flags_existing_library_id(client):
+async def test_validate_flags_existing_library_id(client, admin_headers):
     content = build_workbook(tech_rows=[make_tech_row(技术编号="T001")])
-    body = (await upload(client, content)).json()
+    body = (await upload(client, content, headers=admin_headers)).json()
     assert body["rows"][0]["status"] == "error"
 
 
-async def test_commit_merges_and_new_department(client, isolated_lib):
+async def test_commit_merges_and_new_department(client, isolated_lib, admin_headers):
     content = build_workbook(tech_rows=[make_tech_row(所属部门="未来技术部")])
-    validate_body = (await upload(client, content)).json()
+    validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
-    r = await client.post("/api/admin/import/commit", json={"rows": ok_rows})
+    r = await client.post("/api/admin/import/commit",
+                          json={"rows": ok_rows}, headers=admin_headers)
     assert r.status_code == 200
     result = r.json()
     assert result["added"]["techs"] == 1
@@ -127,28 +129,32 @@ async def test_commit_merges_and_new_department(client, isolated_lib):
     assert "未来技术部" in lib["departments"]
 
 
-async def test_commit_skips_duplicate_ids(client, isolated_lib):
+async def test_commit_skips_duplicate_ids(client, isolated_lib, admin_headers):
     content = build_workbook(tech_rows=[make_tech_row()])
-    validate_body = (await upload(client, content)).json()
+    validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
-    first = await client.post("/api/admin/import/commit", json={"rows": ok_rows})
+    first = await client.post("/api/admin/import/commit",
+                              json={"rows": ok_rows}, headers=admin_headers)
     assert first.json()["added"]["techs"] == 1
-    second = await client.post("/api/admin/import/commit", json={"rows": ok_rows})
+    second = await client.post("/api/admin/import/commit",
+                               json={"rows": ok_rows}, headers=admin_headers)
     assert second.json()["added"]["techs"] == 0
     assert second.json()["skipped"] == 1
 
 
-async def test_validate_rejects_non_xlsx(client):
-    r = await upload(client, b"this is not excel", filename="bad.xlsx")
+async def test_validate_rejects_non_xlsx(client, admin_headers):
+    r = await upload(client, b"this is not excel", filename="bad.xlsx",
+                     headers=admin_headers)
     assert r.status_code == 400
 
 
-async def test_imported_tech_is_recommendable(client, isolated_lib):
+async def test_imported_tech_is_recommendable(client, isolated_lib, admin_headers):
     """缝合测试:导入成功后,推荐链路与全部技术接口不得因缺字段崩溃(模板无 tags 列)。"""
     content = build_workbook(tech_rows=[make_tech_row()])
-    validate_body = (await upload(client, content)).json()
+    validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
-    commit = await client.post("/api/admin/import/commit", json={"rows": ok_rows})
+    commit = await client.post("/api/admin/import/commit",
+                               json={"rows": ok_rows}, headers=admin_headers)
     assert commit.json()["added"]["techs"] == 1
 
     recommend_resp = await client.post("/api/recommend", json={"query": "测试新成果"})
@@ -159,13 +165,14 @@ async def test_imported_tech_is_recommendable(client, isolated_lib):
     assert isinstance(imported["tags"], list)
 
 
-async def test_validate_rejects_workbook_without_template_sheets(client):
+async def test_validate_rejects_workbook_without_template_sheets(client, admin_headers):
     """整本工作簿都不含标准表头时,必须显式报错,不得静默返回 0 行成功。"""
     wb = openpyxl.Workbook()
     wb.active.title = "Sheet1"
     wb.active.append(["随便", "什么"])
     buf = io.BytesIO()
     wb.save(buf)
-    r = await upload(client, buf.getvalue(), filename="wrong.xlsx")
+    r = await upload(client, buf.getvalue(), filename="wrong.xlsx",
+                     headers=admin_headers)
     assert r.status_code == 400
     assert "模板" in r.json()["detail"]
