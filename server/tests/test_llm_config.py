@@ -1,0 +1,75 @@
+"""运行时 LLM 配置的契约测试(掩码/热生效/持久化/启动校验)。"""
+
+import json
+
+import pytest
+
+from app import runtime_config
+from app.config import settings
+
+
+@pytest.fixture
+def isolated_config(tmp_path, monkeypatch):
+    """LLM 运行时配置文件指向临时目录;并保护 settings 单例免被持久污染。"""
+    monkeypatch.setenv("INNOVATION_LLM_CONFIG_FILE", str(tmp_path / "llm.json"))
+    for field in ("mock_ai", "llm_base_url", "llm_api_key", "llm_model"):
+        monkeypatch.setattr(settings, field, getattr(settings, field))
+    return tmp_path / "llm.json"
+
+
+REAL_PAYLOAD = {
+    "mock_ai": False,
+    "llm_base_url": "https://api.example.com/v1",
+    "llm_api_key": "sk-1234567890",
+    "llm_model": "gpt-4o-mini",
+}
+
+
+async def test_get_masks_key(client, isolated_config, admin_headers):
+    await client.post("/api/admin/llm-config", json=REAL_PAYLOAD,
+                      headers=admin_headers)
+    body = (await client.get("/api/admin/llm-config", headers=admin_headers)).json()
+    assert body["llm_api_key"] == "••••7890"
+    assert body["llm_api_key_set"] is True
+    assert body["mock_ai"] is False
+
+
+async def test_save_updates_settings_and_persists(client, isolated_config, admin_headers):
+    resp = await client.post("/api/admin/llm-config", json=REAL_PAYLOAD,
+                             headers=admin_headers)
+    assert resp.status_code == 200
+    assert settings.mock_ai is False  # 热生效,无需重启
+    data = json.loads(isolated_config.read_text(encoding="utf-8"))
+    assert data["llm_api_key"] == "sk-1234567890"
+
+
+async def test_save_invalid_rejected_400(client, isolated_config, admin_headers):
+    resp = await client.post("/api/admin/llm-config", json={
+        "mock_ai": False, "llm_base_url": "", "llm_api_key": "", "llm_model": "",
+    }, headers=admin_headers)
+    assert resp.status_code == 400
+
+
+async def test_save_empty_key_keeps_existing(client, isolated_config, admin_headers):
+    await client.post("/api/admin/llm-config", json=REAL_PAYLOAD, headers=admin_headers)
+    resp = await client.post("/api/admin/llm-config", json={
+        "mock_ai": False, "llm_base_url": "https://api.example.com/v1",
+        "llm_api_key": "", "llm_model": "gpt-4o-mini",
+    }, headers=admin_headers)
+    assert resp.status_code == 200
+    assert resp.json()["llm_api_key"] == "••••7890"
+
+
+def test_validate_effective_llm(isolated_config, monkeypatch):
+    # MOCK 模式(默认)放行
+    runtime_config.validate_effective_llm()
+    # 真实模式无 key → 启动报错
+    monkeypatch.setattr(settings, "mock_ai", False)
+    with pytest.raises(RuntimeError):
+        runtime_config.validate_effective_llm()
+    # 写入带 key 的运行时配置 → 通过
+    isolated_config.write_text(json.dumps({
+        "mock_ai": False, "llm_base_url": "https://api.example.com/v1",
+        "llm_api_key": "sk-x", "llm_model": "m",
+    }, ensure_ascii=False), encoding="utf-8")
+    runtime_config.validate_effective_llm()

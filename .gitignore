@@ -4,6 +4,7 @@ dist/
 __pycache__/
 .env
 server/.env
+server/.llm-config.json
 .superpowers/
 .zcode/
 *.egg-info/

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from app import runtime_config
 from app.auth import require_admin
 from app.data_store import load_library
 from app.importer import commit_rows, generate_template, parse_workbook, validate_rows
@@ -25,6 +26,13 @@ class CommitRow(BaseModel):
 
 class CommitRequest(BaseModel):
     rows: list[CommitRow]
+
+
+class LlmConfigPayload(BaseModel):
+    mock_ai: bool = True
+    llm_base_url: str = ""
+    llm_api_key: str = ""  # 空串表示保留已配置值
+    llm_model: str = ""
 
 
 @router.get("/api/admin/stats")
@@ -66,3 +74,28 @@ def import_commit(body: CommitRequest):
         load_library(),
         [row.model_dump() for row in body.rows if row.status != "error"],
     )
+
+
+def _llm_config_response() -> dict:
+    eff = runtime_config.effective_settings()
+    return {
+        "mock_ai": eff["mock_ai"],
+        "llm_base_url": eff["llm_base_url"],
+        "llm_api_key": runtime_config.masked_key(eff["llm_api_key"]),
+        "llm_api_key_set": bool(eff["llm_api_key"]),
+        "llm_model": eff["llm_model"],
+    }
+
+
+@router.get("/api/admin/llm-config")
+def get_llm_config():
+    return _llm_config_response()
+
+
+@router.post("/api/admin/llm-config")
+def save_llm_config(body: LlmConfigPayload):
+    try:
+        runtime_config.save_runtime(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _llm_config_response()

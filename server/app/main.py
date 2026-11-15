@@ -3,8 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import auth
-from app.config import settings
+from app import auth, runtime_config
 from app.data_store import load_library
 from app.recommend import recommend
 from app.routers import admin, chat, library, tech
@@ -13,7 +12,7 @@ from app.schemas import RecommendRequest, RecommendResponse
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    settings.validate_llm_ready()
+    runtime_config.validate_effective_llm()
     yield
 
 
