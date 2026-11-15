@@ -83,7 +83,6 @@ function rowClass({ row }) {
       <el-upload
         drag
         accept=".xlsx"
-        :auto-upload="false"
         :show-file-list="false"
         :http-request="doUpload"
       >

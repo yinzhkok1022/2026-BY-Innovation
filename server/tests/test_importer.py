@@ -141,3 +141,31 @@ async def test_commit_skips_duplicate_ids(client, isolated_lib):
 async def test_validate_rejects_non_xlsx(client):
     r = await upload(client, b"this is not excel", filename="bad.xlsx")
     assert r.status_code == 400
+
+
+async def test_imported_tech_is_recommendable(client, isolated_lib):
+    """缝合测试:导入成功后,推荐链路与全部技术接口不得因缺字段崩溃(模板无 tags 列)。"""
+    content = build_workbook(tech_rows=[make_tech_row()])
+    validate_body = (await upload(client, content)).json()
+    ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
+    commit = await client.post("/api/admin/import/commit", json={"rows": ok_rows})
+    assert commit.json()["added"]["techs"] == 1
+
+    recommend_resp = await client.post("/api/recommend", json={"query": "测试新成果"})
+    assert recommend_resp.status_code == 200, recommend_resp.text
+
+    techs_resp = await client.get("/api/techs")
+    imported = next(t for t in techs_resp.json() if t["id"] == "T021")
+    assert isinstance(imported["tags"], list)
+
+
+async def test_validate_rejects_workbook_without_template_sheets(client):
+    """整本工作簿都不含标准表头时,必须显式报错,不得静默返回 0 行成功。"""
+    wb = openpyxl.Workbook()
+    wb.active.title = "Sheet1"
+    wb.active.append(["随便", "什么"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    r = await upload(client, buf.getvalue(), filename="wrong.xlsx")
+    assert r.status_code == 400
+    assert "模板" in r.json()["detail"]

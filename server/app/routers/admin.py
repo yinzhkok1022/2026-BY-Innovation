@@ -53,6 +53,8 @@ async def import_validate(file: UploadFile = File(...)):
         parsed = parse_workbook(content)
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合模板"返回
         raise HTTPException(status_code=400, detail="文件解析失败,请使用下载的标准模板上传") from exc
+    if not any(parsed.values()):
+        raise HTTPException(status_code=400, detail="未识别到标准模板的表头,请下载模板并按原表名填写后再上传")
     return validate_rows(load_library(), parsed)
 
 

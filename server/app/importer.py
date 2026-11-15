@@ -165,6 +165,25 @@ def validate_rows(lib: dict, parsed: dict) -> dict:
     return {"rows": rows, "summary": summary}
 
 
+OPTIONAL_TEXT_FIELDS = {
+    "tech": ("core_tech", "problems", "scenarios", "advantages", "cases"),
+    "booth": ("zone", "intro"),
+    "expert": ("title", "contact", "specialty", "schedule"),
+}
+
+
+def _normalize_row(sheet: str, data: dict) -> dict:
+    """模板不含 tags 列,且部分列为选填;入库前统一补默认值,
+    保证 data/ 中的记录始终满足消费方(推荐/对话/前端)的完整 schema。"""
+    data = dict(data)
+    for field in OPTIONAL_TEXT_FIELDS[sheet]:
+        data.setdefault(field, "")
+    if sheet == "tech":
+        data.setdefault("tags", [])
+        data.setdefault("status", "published")
+    return data
+
+
 def commit_rows(lib: dict, rows: list[dict]) -> dict:
     """合并非 error 行;每行 id 提交前再查一次合并库,重复计入 skipped(防双击)。"""
     lib_key = {"tech": "techs", "booth": "booths", "expert": "experts"}
@@ -192,6 +211,7 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
             data.setdefault("w", 12)
             data.setdefault("h", 8)
             new_booth_count += 1
+        data = _normalize_row(sheet, data)
 
         lib[lib_key[sheet]].append(data)
         existing_ids[sheet].add(record_id)
