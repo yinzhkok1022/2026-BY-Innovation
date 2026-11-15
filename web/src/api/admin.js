@@ -1,7 +1,37 @@
-async function request(path, options) {
-  const resp = await fetch('/api' + path, options)
+import { ADMIN_TOKEN_KEY } from '../stores/auth'
+
+function authHeaders() {
+  let token = ''
+  try {
+    token = localStorage.getItem(ADMIN_TOKEN_KEY) || ''
+  } catch {
+    /* 存储不可用时按未登录处理 */
+  }
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+function handleUnauthorized(resp) {
+  if (resp.status !== 401) return false
+  try {
+    localStorage.removeItem(ADMIN_TOKEN_KEY)
+  } catch {
+    /* 忽略存储异常 */
+  }
+  if (window.location.pathname !== '/login') {
+    window.location.href = '/login'
+  }
+  return true
+}
+
+async function request(path, options = {}) {
+  const resp = await fetch('/api' + path, {
+    ...options,
+    headers: { ...authHeaders(), ...(options.headers || {}) },
+  })
   if (!resp.ok) {
-    throw new Error(`请求失败: ${resp.status}`)
+    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
+    const body = await resp.json().catch(() => ({}))
+    throw new Error(body.detail || `请求失败: ${resp.status}`)
   }
   return resp.json()
 }
@@ -11,8 +41,9 @@ export function fetchStats() {
 }
 
 export async function downloadTemplate() {
-  const resp = await fetch('/api/admin/template')
+  const resp = await fetch('/api/admin/template', { headers: authHeaders() })
   if (!resp.ok) {
+    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
     throw new Error(`请求失败: ${resp.status}`)
   }
   return resp.blob()
@@ -23,9 +54,11 @@ export async function validateImport(file) {
   form.append('file', file)
   const resp = await fetch('/api/admin/import/validate', {
     method: 'POST',
+    headers: authHeaders(),
     body: form,
   })
   if (!resp.ok) {
+    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
     const body = await resp.json().catch(() => ({}))
     throw new Error(body.detail || `请求失败: ${resp.status}`)
   }
