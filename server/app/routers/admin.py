@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.data_store import load_library
 from app.importer import commit_rows, generate_template, parse_workbook, validate_rows
+from app.metrics import search_count
 
 router = APIRouter()
 
@@ -22,6 +23,18 @@ class CommitRow(BaseModel):
 
 class CommitRequest(BaseModel):
     rows: list[CommitRow]
+
+
+@router.get("/api/admin/stats")
+def admin_stats():
+    lib = load_library()
+    return {
+        "tech_count": len(lib["techs"]),
+        "booth_count": len(lib["booths"]),
+        "expert_count": len(lib["experts"]),
+        "department_count": len(lib["departments"]),
+        "search_count": search_count(),
+    }
 
 
 @router.get("/api/admin/template")

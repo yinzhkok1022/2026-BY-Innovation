@@ -1,5 +1,115 @@
+<script setup>
+import { onMounted, ref } from 'vue'
+import { fetchStats } from '../../api/admin'
+
+const stats = ref(null)
+
+const cards = [
+  { key: 'tech_count', label: '技术成果总数', icon: '🧪' },
+  { key: 'booth_count', label: '展台数量', icon: '📍' },
+  { key: 'expert_count', label: '专家数量', icon: '🧑‍🔬' },
+  { key: 'department_count', label: '部门数量', icon: '🏢' },
+  { key: 'search_count', label: '累计搜索次数', icon: '🔍' },
+]
+
+onMounted(async () => {
+  stats.value = await fetchStats()
+})
+</script>
+
 <template>
-  <div class="placeholder-view">
-    <h1>管理后台(占位)</h1>
+  <div class="admin-home">
+    <header class="admin-header">
+      <h1>管理后台</h1>
+      <router-link to="/" class="admin-header__link">← 返回前台</router-link>
+    </header>
+
+    <div v-if="stats" class="stat-cards">
+      <div v-for="card in cards" :key="card.key" class="stat-card">
+        <span class="stat-card__icon">{{ card.icon }}</span>
+        <div>
+          <p class="stat-card__value">{{ stats[card.key] }}</p>
+          <p class="stat-card__label">{{ card.label }}</p>
+        </div>
+      </div>
+    </div>
+
+    <section class="admin-home__todo">
+      <h2>热门技术排行</h2>
+      <p>TODO 第二阶段:基于真实搜索与浏览行为统计热门技术。</p>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.admin-home {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 40px 24px;
+  color: #4a5580;
+}
+
+.admin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 28px;
+}
+
+.admin-header h1 {
+  color: #1f2a55;
+  font-size: 24px;
+}
+
+.admin-header__link {
+  color: #6d5bd0;
+  text-decoration: none;
+  font-size: 14px;
+}
+
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 14px;
+}
+
+.stat-card {
+  background: #fff;
+  border-radius: 14px;
+  padding: 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: 0 2px 10px rgba(30, 45, 110, 0.08);
+}
+
+.stat-card__icon {
+  font-size: 26px;
+}
+
+.stat-card__value {
+  font-size: 24px;
+  font-weight: 800;
+  color: #2b3a8f;
+  line-height: 1.1;
+}
+
+.stat-card__label {
+  font-size: 13px;
+  color: #7a85a8;
+}
+
+.admin-home__todo {
+  margin-top: 28px;
+  background: #fff;
+  border-radius: 14px;
+  padding: 22px;
+  color: #7a85a8;
+}
+
+.admin-home__todo h2 {
+  font-size: 16px;
+  color: #1f2a55;
+  margin-bottom: 8px;
+}
+</style>
