@@ -34,11 +34,16 @@ export default defineConfig({
     {
       command: 'cd ../server && .venv\\Scripts\\uvicorn.exe app.main:app --port 8000',
       url: 'http://127.0.0.1:8000/api/health',
-      reuseExistingServer: true,
+      // 后端绝不复用已在运行的开发服务:开发服务没有隔离 env,
+      // 复用会让导入用例写穿到仓库种子 data/(Windows 下 uvicorn.exe
+      // 进程树还容易残留孤儿进程,更要每次自起自管)
+      reuseExistingServer: false,
       timeout: 60_000,
       env: {
         // 后端读写这个隔离副本;仓库 data/ 只作种子,不再被测试改动
         INNOVATION_DATA_DIR: resolve(here, '../server/.e2e-data'),
+        // 大模型运行时配置同样隔离,配置用例的写盘不污染开发配置
+        INNOVATION_LLM_CONFIG_FILE: resolve(here, '../server/.e2e-llm-config.json'),
       },
     },
     {

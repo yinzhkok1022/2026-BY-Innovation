@@ -2,7 +2,15 @@ import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { API_BASE, SEED_DATA_DIR, backupData, freshPage, restoreData } from './helpers'
+import {
+  API_BASE,
+  SEED_DATA_DIR,
+  adminLogin,
+  backupData,
+  fetchAdminToken,
+  freshPage,
+  restoreData,
+} from './helpers'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -29,6 +37,7 @@ function uploadExcel(page: import('@playwright/test').Page, filePath: string, na
 test.describe('管理后台概览', () => {
   test.beforeEach(async ({ page }) => {
     await freshPage(page)
+    await adminLogin(page)
   })
 
   test('统计卡与知识库规模一致', async ({ page }) => {
@@ -46,6 +55,7 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
   test.beforeEach(async ({ page }) => {
     snapshot = backupData()
     await freshPage(page)
+    await adminLogin(page)
   })
 
   test.afterEach(() => {
@@ -59,8 +69,11 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
       page.getByRole('button', { name: '下载模板' }).click(),
     ])
     expect(download.suggestedFilename()).toBe('技术成果导入模板.xlsx')
-    // 前端下载走 /api/admin/template,直接校验其内容为三表模板
-    const resp = await request.get(`${API_BASE}/api/admin/template`)
+    // 前端下载走 /api/admin/template,直接校验其内容为三表模板(接口需登录)
+    const token = await fetchAdminToken(request)
+    const resp = await request.get(`${API_BASE}/api/admin/template`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
     expect(resp.ok()).toBeTruthy()
     expect(resp.headers()['content-type']).toContain('spreadsheetml')
   })
@@ -97,8 +110,12 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     // 提交导入
     await page.getByRole('button', { name: '确认导入' }).click()
     await expect(page.locator('.el-message')).toContainText('知识库已更新,前台即可搜索到新成果')
-    // 后台统计更新
-    const resp = await page.request.get(`${API_BASE}/api/admin/stats`)
+    // 后台统计更新(接口需登录,复用页面已持有的 token)
+    const pageToken = await page.evaluate(() =>
+      localStorage.getItem('innovation-admin-token'))
+    const resp = await page.request.get(`${API_BASE}/api/admin/stats`, {
+      headers: { Authorization: `Bearer ${pageToken}` },
+    })
     const stats = await resp.json()
     expect(stats).toMatchObject({ tech_count: 21, booth_count: 11, expert_count: 13, department_count: 7 })
     // 种子数据必须保持原样:导入只允许写后端的隔离数据目录(INNOVATION_DATA_DIR),不许碰仓库 data/

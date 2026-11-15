@@ -21,3 +21,4 @@ vite-dev.log
 
 # E2E 隔离数据目录(globalSetup 从种子 data/ 播种)
 server/.e2e-data/
+server/.e2e-llm-config.json

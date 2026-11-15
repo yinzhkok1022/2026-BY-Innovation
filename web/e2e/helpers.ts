@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { APIRequestContext, Page } from '@playwright/test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,10 +10,34 @@ export const API_BASE = 'http://127.0.0.1:8000'
 /** 收藏数据在 localStorage 中的键,与 stores/favorites.js 保持一致 */
 export const FAV_KEY = 'innovation-favorites'
 
+/** 管理后台测试账号,与 server/.env.example 的默认值一致 */
+export const ADMIN_USERNAME = 'admin'
+export const ADMIN_PASSWORD = 'admin123'
+
 /** 每个用例开始前清空本地状态,保证用例之间互不影响 */
 export async function freshPage(page: Page) {
   await page.goto('/')
   await page.evaluate(() => localStorage.clear())
+}
+
+/** 走真实登录页链路登录管理后台;redirect 为登录后的回跳地址 */
+export async function adminLogin(page: Page, redirect?: string) {
+  const target = redirect || '/admin'
+  await page.goto(`/login?redirect=${encodeURIComponent(target)}`)
+  await page.getByTestId('login-username').fill(ADMIN_USERNAME)
+  await page.getByTestId('login-password').fill(ADMIN_PASSWORD)
+  await page.getByTestId('login-submit').click()
+  await page.waitForURL(target)
+}
+
+/** 为 request 夹具直接换取 Bearer token(不经页面) */
+export async function fetchAdminToken(request: APIRequestContext) {
+  const resp = await request.post(`${API_BASE}/api/admin/login`, {
+    data: { username: ADMIN_USERNAME, password: ADMIN_PASSWORD },
+  })
+  if (!resp.ok()) throw new Error(`登录失败: ${resp.status()}`)
+  const body = (await resp.json()) as { token: string }
+  return body.token
 }
 
 /**
