@@ -2,6 +2,7 @@ fastapi
 uvicorn[standard]
 httpx
 openpyxl
+python-pptx
 python-multipart
 pydantic-settings
 pytest

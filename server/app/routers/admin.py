@@ -9,6 +9,7 @@ from app.auth import require_admin
 from app.data_store import load_library
 from app.importer import commit_rows, generate_template, parse_workbook, validate_rows
 from app.metrics import search_count
+from app.ppt_importer import parse_ppt
 
 # 全部管理接口默认要求登录;登录/登出/me 在 auth.router,不挂此依赖
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -66,6 +67,18 @@ async def import_validate(file: UploadFile = File(...)):
     if not any(parsed.values()):
         raise HTTPException(status_code=400, detail="未识别到标准模板的表头,请下载模板并按原表名填写后再上传")
     return validate_rows(load_library(), parsed)
+
+
+@router.post("/api/admin/import/ppt/validate")
+async def import_ppt_validate(file: UploadFile = File(...)):
+    """PPT(每文件一项技术)→ 抽取字段 → 复用合并库校验,供管理员人工修正。"""
+    content = await file.read()
+    try:
+        fields = await parse_ppt(content)
+    except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合"返回
+        raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 文件") from exc
+    row = validate_rows(load_library(), {"tech": [fields]})["rows"][0]
+    return {"fields": fields, "row": row}
 
 
 @router.post("/api/admin/import/commit")
