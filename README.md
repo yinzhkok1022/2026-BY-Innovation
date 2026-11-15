@@ -66,9 +66,30 @@ MOCK 模式用于验证推荐管道确定性(预期 100%);真实 LLM 模式用�
 ## 测试
 
 ```bash
-cd server && .venv/Scripts/python -m pytest tests/ -v   # 后端 31 项测试
+cd server && .venv/Scripts/python -m pytest tests/ -v   # 后端 35 项测试
 cd web && npm test                                      # 前端收藏 store(vitest)
+cd web && npm run e2e                                   # 浏览器端到端看护测试(Playwright,33 项)
+cd web && npm run e2e:headed                            # 有头模式观察执行过程
+cd web && npm run e2e:report                            # 打开 HTML 报告
 ```
+
+### 端到端看护测试(`web/e2e/`)
+
+用真实浏览器(本机 Chrome,`channel: 'chrome'`)覆盖全部功能点:
+
+| 文件 | 看护内容 |
+| --- | --- |
+| `home.spec.ts` | 首页浏览态、智能推荐(骨架→结果/理由/序号)、空输入拦截、热门标签、卡片收藏与跳转 |
+| `tech-detail.spec.ts` | 详情四段信息、建议问题、收藏切换与持久化、未找到提示、前往展台 |
+| `chat.spec.ts` | AI 连续对话:话题上下文、追问、清空、收起、全局对话、空消息拦截 |
+| `map.spec.ts` | 展台地图:10 展台/分区图例、点击切换、`?booth=` 直达、面板跳详情 |
+| `all-tech.spec.ts` | 部门/领域筛选、标签 AND 多选、清空筛选、无结果空态、行跳转 |
+| `favorites.spec.ts` | 收藏闭环:空态 → 收集 → 取消 → 持久化 |
+| `admin-import.spec.ts` | 管理后台统计卡、模板下载、非法文件拦截、错误行与提交禁用、有效导入三步闭环(校验→提交→前台可搜) |
+
+- 未启动前后端时会自动拉起(见 `playwright.config.ts` 的 `webServer`),已启动则复用。
+- 导入用例会写 `data/*.json`:用例前自动备份、用例后自动还原,可重复执行。
+- CI 无 Chrome 时,把配置中的 `channel: 'chrome'` 改为 `'chromium'` 并执行 `npx playwright install chromium`。
 
 ## 模拟数据说明
 

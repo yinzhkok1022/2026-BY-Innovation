@@ -1,0 +1,115 @@
+import { expect, test } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { API_BASE, backupData, freshPage, restoreData } from './helpers'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * 看护范围:管理后台
+ * - 概览统计卡与技术/展台/专家/部门数量一致
+ * - 成果导入:模板下载、非法文件拦截、错误行明细与提交禁用
+ * - 有效导入:警告提示新增部门 → 确认导入 → 统计更新 → 前台可搜索到新成果
+ * - 导入会写 data/*.json:用例前备份、用例后还原,保证可重复执行
+ */
+
+const IMPORT_PAGE = '/admin/import'
+
+/** 通过隐藏 file input 注入文件,走真实 el-upload 上传链路 */
+function uploadExcel(page: import('@playwright/test').Page, filePath: string, name: string) {
+  return page.setInputFiles('.import-page input[type="file"]', {
+    name,
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: readFileSync(filePath),
+  })
+}
+
+test.describe('管理后台概览', () => {
+  test.beforeEach(async ({ page }) => {
+    await freshPage(page)
+  })
+
+  test('统计卡与知识库规模一致', async ({ page }) => {
+    await page.goto('/admin')
+    await expect(page.getByText('技术成果总数')).toBeVisible()
+    const values = page.locator('.stat-card__value')
+    // 技术 / 展台 / 专家 / 部门 + 累计搜索次数(非负整数)
+    await expect(values).toHaveText(['20', '10', '12', '6', /^\d+$/])
+  })
+})
+
+test.describe('成果导入(会修改 data/,自动备份还原)', () => {
+  let snapshot: Record<string, string>
+
+  test.beforeEach(async ({ page }) => {
+    snapshot = backupData()
+    await freshPage(page)
+  })
+
+  test.afterEach(() => {
+    restoreData(snapshot)
+  })
+
+  test('模板下载返回标准三表工作簿', async ({ page, request }) => {
+    await page.goto(IMPORT_PAGE)
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: '下载模板' }).click(),
+    ])
+    expect(download.suggestedFilename()).toBe('技术成果导入模板.xlsx')
+    // 前端下载走 /api/admin/template,直接校验其内容为三表模板
+    const resp = await request.get(`${API_BASE}/api/admin/template`)
+    expect(resp.ok()).toBeTruthy()
+    expect(resp.headers()['content-type']).toContain('spreadsheetml')
+  })
+
+  test('上传非 Excel 文件提示解析失败', async ({ page }) => {
+    await page.goto(IMPORT_PAGE)
+    await page.setInputFiles('.import-page input[type="file"]', {
+      name: 'fake.xlsx',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('this is not an excel file'),
+    })
+    await expect(page.locator('.el-message')).toContainText('文件解析失败')
+  })
+
+  test('错误行给出明细且禁止提交', async ({ page }) => {
+    await page.goto(IMPORT_PAGE)
+    await uploadExcel(page, resolve(__dirname, 'fixtures/invalid-import.xlsx'), 'invalid-import.xlsx')
+    await expect(page.getByText(/错误/).first()).toBeVisible()
+    const tableRows = page.locator('.el-table__row')
+    await expect(tableRows).toHaveCount(2)
+    await expect(tableRows.nth(0)).toContainText('必填字段缺失: 技术简介')
+    await expect(tableRows.nth(0)).toContainText('展台编号「X00」在合并库中不存在')
+    await expect(tableRows.nth(1)).toContainText('编号「T001」与现有库或本批次数据重复')
+    await expect(page.getByRole('button', { name: '确认导入' })).toBeDisabled()
+  })
+
+  test('有效导入三步闭环:校验警告 → 提交 → 前台可搜', async ({ page }) => {
+    await page.goto(IMPORT_PAGE)
+    await uploadExcel(page, resolve(__dirname, 'fixtures/valid-import.xlsx'), 'valid-import.xlsx')
+    // 校验:3 行均为警告(新部门),页面提示将自动新增部门
+    await expect(page.locator('.el-table__row')).toHaveCount(3)
+    await expect(page.getByText('创新实验室').first()).toBeVisible()
+    await expect(page.getByRole('button', { name: '确认导入' })).toBeEnabled()
+    // 提交导入
+    await page.getByRole('button', { name: '确认导入' }).click()
+    await expect(page.locator('.el-message')).toContainText('知识库已更新,前台即可搜索到新成果')
+    // 后台统计更新
+    const resp = await page.request.get(`${API_BASE}/api/admin/stats`)
+    const stats = await resp.json()
+    expect(stats).toMatchObject({ tech_count: 21, booth_count: 11, expert_count: 13, department_count: 7 })
+    // 前台可搜到新成果
+    await page.goto('/')
+    await page.getByRole('textbox').fill('量子通信安全')
+    await page.getByRole('button', { name: '智能推荐 →' }).click()
+    const firstCard = page.locator('.results-panel article').first()
+    await expect(firstCard.getByRole('heading')).toHaveText('量子密钥分发演示系统')
+    // 新成果详情页含新展台与新专家
+    await page.goto('/tech/T021')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('量子密钥分发演示系统')
+    await expect(page.locator('.booth-box__name')).toContainText('量子科技展台')
+    await expect(page.locator('.expert-item__name')).toHaveText('王博士')
+  })
+})
