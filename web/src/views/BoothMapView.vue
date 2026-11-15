@@ -2,14 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchBooths } from '../api'
+import { zonesFrom, zoneColor as paletteZoneColor } from '../utils/zonePalette'
 
 const route = useRoute()
 const router = useRouter()
 
 const booths = ref([])
 const selectedId = ref('')
-
-const ZONE_PALETTE = ['#4c6fff', '#7b5cff', '#22c3ee', '#2fbf71', '#f59e0b', '#ef6c9a']
 
 onMounted(async () => {
   booths.value = await fetchBooths()
@@ -28,17 +27,10 @@ watch(
   },
 )
 
-const zones = computed(() => {
-  const seen = []
-  for (const booth of booths.value) {
-    if (!seen.includes(booth.zone)) seen.push(booth.zone)
-  }
-  return seen.map((zone, index) => ({ zone, color: ZONE_PALETTE[index % ZONE_PALETTE.length] }))
-})
+const zones = computed(() => zonesFrom(booths.value))
 
 function zoneColor(zone) {
-  const found = zones.value.find((item) => item.zone === zone)
-  return found ? found.color : '#4c6fff'
+  return paletteZoneColor(booths.value, zone)
 }
 
 const selected = computed(() => booths.value.find((b) => b.id === selectedId.value) || null)

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { API_BASE, backupData, freshPage, restoreData } from './helpers'
+import { API_BASE, SEED_DATA_DIR, backupData, freshPage, restoreData } from './helpers'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -11,7 +11,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
  * - 概览统计卡与技术/展台/专家/部门数量一致
  * - 成果导入:模板下载、非法文件拦截、错误行明细与提交禁用
  * - 有效导入:警告提示新增部门 → 确认导入 → 统计更新 → 前台可搜索到新成果
- * - 导入会写 data/*.json:用例前备份、用例后还原,保证可重复执行
+ * - 导入写隔离目录 server/.e2e-data/(globalSetup 从种子 data/ 播种):
+ *   用例前备份隔离目录、用例后还原,保证可重复执行且种子 data/ 不被改动
  */
 
 const IMPORT_PAGE = '/admin/import'
@@ -39,7 +40,7 @@ test.describe('管理后台概览', () => {
   })
 })
 
-test.describe('成果导入(会修改 data/,自动备份还原)', () => {
+test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
   let snapshot: Record<string, string>
 
   test.beforeEach(async ({ page }) => {
@@ -100,6 +101,9 @@ test.describe('成果导入(会修改 data/,自动备份还原)', () => {
     const resp = await page.request.get(`${API_BASE}/api/admin/stats`)
     const stats = await resp.json()
     expect(stats).toMatchObject({ tech_count: 21, booth_count: 11, expert_count: 13, department_count: 7 })
+    // 种子数据必须保持原样:导入只允许写后端的隔离数据目录(INNOVATION_DATA_DIR),不许碰仓库 data/
+    const seedTechs = JSON.parse(readFileSync(resolve(SEED_DATA_DIR, 'techs.json'), 'utf-8'))
+    expect(seedTechs.some((t) => t.id === 'T021')).toBe(false)
     // 前台可搜到新成果
     await page.goto('/')
     await page.getByRole('textbox').fill('量子通信安全')

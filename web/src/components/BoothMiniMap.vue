@@ -1,9 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-
-// 与 BoothMapView.vue 的 ZONE_PALETTE 保持一致,保证两处地图分区颜色统一
-const ZONE_PALETTE = ['#4c6fff', '#7b5cff', '#22c3ee', '#2fbf71', '#f59e0b', '#ef6c9a']
+import { zoneColor as paletteZoneColor } from '../utils/zonePalette'
 
 const props = defineProps({
   booths: { type: Array, default: () => [] },
@@ -13,17 +11,8 @@ const props = defineProps({
 
 const router = useRouter()
 
-const zones = computed(() => {
-  const seen = []
-  for (const booth of props.booths) {
-    if (!seen.includes(booth.zone)) seen.push(booth.zone)
-  }
-  return seen.map((zone, index) => ({ zone, color: ZONE_PALETTE[index % ZONE_PALETTE.length] }))
-})
-
 function zoneColor(zone) {
-  const found = zones.value.find((item) => item.zone === zone)
-  return found ? found.color : '#4c6fff'
+  return paletteZoneColor(props.booths, zone)
 }
 
 const pinBooth = computed(() => props.booths.find((b) => b.id === props.highlightId) || null)

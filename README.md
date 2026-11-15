@@ -88,7 +88,7 @@ cd web && npm run e2e:report                            # 打开 HTML 报告
 | `admin-import.spec.ts` | 管理后台统计卡、模板下载、非法文件拦截、错误行与提交禁用、有效导入三步闭环(校验→提交→前台可搜) |
 
 - 未启动前后端时会自动拉起(见 `playwright.config.ts` 的 `webServer`),已启动则复用。
-- 导入用例会写 `data/*.json`:用例前自动备份、用例后自动还原,可重复执行。
+- 导入用例写隔离数据目录:globalSetup 先把种子 `data/` 复制到 `server/.e2e-data/`,后端以 `INNOVATION_DATA_DIR` 指向它启动,仓库种子数据不会被改动;用例前备份、用例后还原隔离目录,可重复执行。
 - CI 无 Chrome 时,把配置中的 `channel: 'chrome'` 改为 `'chromium'` 并执行 `npx playwright install chromium`。
 
 ## 模拟数据说明

@@ -17,12 +17,16 @@ export async function freshPage(page: Page) {
 }
 
 /**
- * data/ 目录四个 JSON 的备份与还原。
+ * 仓库种子 data/(只读对照:断言测试不污染种子)与后端隔离数据目录
+ * server/.e2e-data/(globalSetup 播种,INNOVATION_DATA_DIR 指向,测试可写)。
  * 后端每次请求都重新读盘(load_library),因此写回文件即恢复,无需重启服务。
- * 供导入用例使用:测试前备份,测试后还原,保证多次运行结果一致。
+ * 供导入用例使用:测试前备份隔离目录,测试后还原,保证多次运行结果一致。
  */
-const DATA_DIR = resolve(__dirname, '../../data')
+const SEED_DATA_DIR = resolve(__dirname, '../../data')
+const DATA_DIR = resolve(__dirname, '../../server/.e2e-data')
 const DATA_FILES = ['techs.json', 'booths.json', 'experts.json', 'departments.json'] as const
+
+export { SEED_DATA_DIR }
 
 export function backupData(): Record<string, string> {
   const snapshot: Record<string, string> = {}
