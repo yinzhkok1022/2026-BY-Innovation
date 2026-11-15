@@ -47,6 +47,11 @@ def apply_to_settings(cfg: dict) -> None:
             setattr(settings, field, cfg[field])
 
 
+def apply_runtime_on_startup() -> None:
+    """启动时把持久化的运行时配置应用回 settings 单例,保证重启不丢。"""
+    apply_to_settings(load_runtime())
+
+
 def validate_effective_llm() -> None:
     """启动红线:生效配置为真实 LLM 模式时必须有 API Key,不静默降级。"""
     eff = effective_settings()

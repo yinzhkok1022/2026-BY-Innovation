@@ -36,6 +36,10 @@ class LlmConfigPayload(BaseModel):
     llm_model: str = ""
 
 
+class PptCardPayload(BaseModel):
+    fields: dict
+
+
 @router.get("/api/admin/stats")
 def admin_stats():
     lib = load_library()
@@ -79,6 +83,13 @@ async def import_ppt_validate(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 文件") from exc
     row = validate_rows(load_library(), {"tech": [fields]})["rows"][0]
     return {"fields": fields, "row": row}
+
+
+@router.post("/api/admin/import/ppt/revalidate")
+def import_ppt_revalidate(body: PptCardPayload):
+    """管理员编辑后的卡片提交前重新校验,防止失效展台引用等错误行入库。"""
+    row = validate_rows(load_library(), {"tech": [body.fields]})["rows"][0]
+    return {"row": row}
 
 
 @router.post("/api/admin/import/commit")

@@ -89,6 +89,14 @@ export async function validatePpt(file) {
   return resp.json()
 }
 
+export function revalidatePptCard(fields) {
+  return request('/admin/import/ppt/revalidate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  })
+}
+
 export function fetchLlmConfig() {
   return request('/admin/llm-config')
 }

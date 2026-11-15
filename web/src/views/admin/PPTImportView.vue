@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { commitImport, validatePpt } from '../../api/admin'
+import { commitImport, revalidatePptCard, validatePpt } from '../../api/admin'
 import { fetchBooths } from '../../api'
 
 // 与 importer.py REQUIRED['tech'] 一致的必填字段(中文提示名)
@@ -23,8 +23,10 @@ const commitResult = ref(null)
 const validCards = computed(() => cards.value.filter(cardValid))
 
 function cardErrors(card) {
-  return REQUIRED_FIELDS.filter(([key]) => !String(card.fields[key] || '').trim())
+  // 展示层合并客户端必填检查与服务端校验信息(去重)
+  const client = REQUIRED_FIELDS.filter(([key]) => !String(card.fields[key] || '').trim())
     .map(([, label]) => label)
+  return [...new Set([...client, ...(card.serverErrors || [])])]
 }
 
 function cardValid(card) {
@@ -50,7 +52,22 @@ function removeCard(index) {
 async function onCommit() {
   committing.value = true
   try {
-    const rows = validCards.value.map((card, index) => ({
+    // 提交前逐卡走服务端重校验:编辑可能仍指向不存在的展台等,不得写穿
+    const results = await Promise.all(
+      validCards.value.map(async (card) => {
+        const { row } = await revalidatePptCard(card.fields)
+        return { card, row }
+      }),
+    )
+    for (const { card, row } of results) {
+      card.serverErrors = row.errors
+    }
+    const committable = results.filter(({ row }) => row.status !== 'error')
+    if (!committable.length) {
+      ElMessage.warning('没有通过服务端校验的卡片,请修正标记的问题后重试')
+      return
+    }
+    const rows = committable.map(({ card }, index) => ({
       row_id: index + 1,
       sheet: 'tech',
       status: 'ok',
@@ -111,13 +128,13 @@ onMounted(async () => {
           <el-button link type="danger" size="small" @click="removeCard(index)">移除</el-button>
         </div>
         <el-alert
-          v-if="!cardValid(card)"
+          v-if="cardErrors(card).length"
           type="warning"
           :closable="false"
           show-icon
           class="ppt-card__alert"
         >
-          待补全:{{ cardErrors(card).join('、') }}
+          待修正:{{ cardErrors(card).join('、') }}
         </el-alert>
         <el-form label-width="88px" size="small">
           <div class="ppt-card__grid">

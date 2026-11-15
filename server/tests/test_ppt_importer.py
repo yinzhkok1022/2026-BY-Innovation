@@ -127,6 +127,23 @@ async def test_validate_ppt_rejects_non_pptx(client, isolated_lib, admin_headers
     assert r.status_code == 400
 
 
+async def test_ppt_revalidate_endpoint(client, isolated_lib, admin_headers):
+    """编辑后的卡片提交前必须在服务端重新校验(展台引用不得写穿)。"""
+    fields = {"id": "T021", "name": "AI视觉质检", "department": "质量控制部",
+              "field": "人工智能", "summary": "简介", "booth_id": "Z99"}
+    r = await client.post("/api/admin/import/ppt/revalidate",
+                          json={"fields": fields}, headers=admin_headers)
+    assert r.status_code == 200
+    row = r.json()["row"]
+    assert row["status"] == "error"
+    assert any("展台编号" in e for e in row["errors"])
+
+    fields["booth_id"] = "A12"
+    r = await client.post("/api/admin/import/ppt/revalidate",
+                          json={"fields": fields}, headers=admin_headers)
+    assert r.json()["row"]["status"] != "error"
+
+
 async def test_ppt_commit_flow(client, isolated_lib, admin_headers):
     """抽取 → 管理员补 技术编号/展台编号 → 走既有 commit 入库。"""
     content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])

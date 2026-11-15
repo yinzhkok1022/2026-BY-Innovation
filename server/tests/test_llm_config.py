@@ -73,3 +73,17 @@ def test_validate_effective_llm(isolated_config, monkeypatch):
         "llm_api_key": "sk-x", "llm_model": "m",
     }, ensure_ascii=False), encoding="utf-8")
     runtime_config.validate_effective_llm()
+
+
+def test_startup_applies_runtime_file(isolated_config, monkeypatch):
+    """重启后运行时配置必须应用回 settings 单例(否则 UI 显示真实调用而请求仍走 MOCK)。"""
+    isolated_config.write_text(json.dumps({
+        "mock_ai": False, "llm_base_url": "https://api.example.com/v1",
+        "llm_api_key": "sk-restart", "llm_model": "m",
+    }, ensure_ascii=False), encoding="utf-8")
+    # 模拟重启:单例回到 env 默认(MOCK、无 key)
+    monkeypatch.setattr(settings, "mock_ai", True)
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    runtime_config.apply_runtime_on_startup()
+    assert settings.mock_ai is False
+    assert settings.llm_api_key == "sk-restart"

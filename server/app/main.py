@@ -12,6 +12,7 @@ from app.schemas import RecommendRequest, RecommendResponse
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    runtime_config.apply_runtime_on_startup()
     runtime_config.validate_effective_llm()
     yield
 
