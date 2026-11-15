@@ -5,6 +5,7 @@ __pycache__/
 .env
 server/.env
 .superpowers/
+.zcode/
 *.egg-info/
 .pytest_cache/
 
@@ -15,6 +16,7 @@ web/playwright-report/
 # 开发运行产物
 web/.vite/
 server/uvicorn.log
+vite-dev.log
 
 # E2E 隔离数据目录(globalSetup 从种子 data/ 播种)
 server/.e2e-data/
