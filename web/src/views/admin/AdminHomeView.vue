@@ -1,7 +1,11 @@
 <script setup>
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchStats } from '../../api/admin'
+import { useAuth } from '../../stores/auth'
 
+const router = useRouter()
+const auth = useAuth()
 const stats = ref(null)
 
 const cards = [
@@ -15,13 +19,29 @@ const cards = [
 onMounted(async () => {
   stats.value = await fetchStats()
 })
+
+async function onLogout() {
+  await auth.logout()
+  router.push('/login')
+}
 </script>
 
 <template>
   <div class="admin-home">
     <header class="admin-header">
-      <h1>管理后台</h1>
-      <router-link to="/" class="admin-header__link">← 返回前台</router-link>
+      <div class="admin-header__left">
+        <h1>管理后台</h1>
+        <nav class="admin-nav">
+          <router-link to="/admin">概览</router-link>
+          <router-link to="/admin/import">Excel 全表导入</router-link>
+          <router-link to="/admin/import/ppt">PPT 导入</router-link>
+          <router-link to="/admin/llm">大模型配置</router-link>
+        </nav>
+      </div>
+      <div class="admin-header__right">
+        <router-link to="/" class="admin-header__link">← 返回前台</router-link>
+        <el-link type="danger" @click="onLogout">退出登录</el-link>
+      </div>
     </header>
 
     <div v-if="stats" class="stat-cards">
@@ -59,6 +79,34 @@ onMounted(async () => {
 .admin-header h1 {
   color: #1f2a55;
   font-size: 24px;
+}
+
+.admin-header__left {
+  display: flex;
+  align-items: baseline;
+  gap: 22px;
+}
+
+.admin-header__right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.admin-nav {
+  display: flex;
+  gap: 14px;
+  font-size: 14px;
+}
+
+.admin-nav a {
+  color: #4a5580;
+  text-decoration: none;
+}
+
+.admin-nav a.router-link-active {
+  color: #6d5bd0;
+  font-weight: 600;
 }
 
 .admin-header__link {

@@ -69,8 +69,11 @@ function rowClass({ row }) {
 <template>
   <div class="import-page">
     <header class="admin-header">
-      <h1>成果导入</h1>
-      <router-link to="/" class="admin-header__link">← 返回前台</router-link>
+      <h1>成果导入 · Excel 全表导入</h1>
+      <div class="admin-header__links">
+        <router-link to="/admin/import/ppt" class="admin-header__link">PPT 导入</router-link>
+        <router-link to="/admin" class="admin-header__link">← 管理后台</router-link>
+      </div>
     </header>
 
     <el-card shadow="never" class="import-step">
@@ -186,6 +189,11 @@ function rowClass({ row }) {
 .admin-header h1 {
   color: #1f2a55;
   font-size: 24px;
+}
+
+.admin-header__links {
+  display: flex;
+  gap: 16px;
 }
 
 .admin-header__link {

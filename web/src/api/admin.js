@@ -72,3 +72,31 @@ export function commitImport(rows) {
     body: JSON.stringify({ rows }),
   })
 }
+
+export async function validatePpt(file) {
+  const form = new FormData()
+  form.append('file', file)
+  const resp = await fetch('/api/admin/import/ppt/validate', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: form,
+  })
+  if (!resp.ok) {
+    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
+    const body = await resp.json().catch(() => ({}))
+    throw new Error(body.detail || `请求失败: ${resp.status}`)
+  }
+  return resp.json()
+}
+
+export function fetchLlmConfig() {
+  return request('/admin/llm-config')
+}
+
+export function saveLlmConfig(payload) {
+  return request('/admin/llm-config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}

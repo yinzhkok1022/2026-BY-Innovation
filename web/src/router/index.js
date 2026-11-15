@@ -7,6 +7,8 @@ import FavoritesView from '../views/FavoritesView.vue'
 import AboutView from '../views/AboutView.vue'
 import AdminHomeView from '../views/admin/AdminHomeView.vue'
 import ImportView from '../views/admin/ImportView.vue'
+import PPTImportView from '../views/admin/PPTImportView.vue'
+import LlmConfigView from '../views/admin/LlmConfigView.vue'
 import LoginView from '../views/admin/LoginView.vue'
 import { ADMIN_TOKEN_KEY } from '../stores/auth'
 
@@ -22,6 +24,8 @@ const router = createRouter({
     { path: '/login', name: 'admin-login', component: LoginView },
     { path: '/admin', name: 'admin-home', component: AdminHomeView },
     { path: '/admin/import', name: 'admin-import', component: ImportView },
+    { path: '/admin/import/ppt', name: 'admin-import-ppt', component: PPTImportView },
+    { path: '/admin/llm', name: 'admin-llm', component: LlmConfigView },
   ],
 })
 
