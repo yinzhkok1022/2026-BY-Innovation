@@ -90,7 +90,12 @@ function goTech(techId) {
             :key="booth.id"
             class="map-booth"
             :class="{ 'map-booth--active': booth.id === selectedId }"
+            role="button"
+            tabindex="0"
+            :aria-label="`展台 ${booth.id} ${booth.name}`"
             @click="selectBooth(booth)"
+            @keydown.enter.prevent="selectBooth(booth)"
+            @keydown.space.prevent="selectBooth(booth)"
           >
             <rect
               :x="booth.x"

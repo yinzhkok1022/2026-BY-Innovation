@@ -290,6 +290,13 @@ body {
   to { background-position: -200% 0; }
 }
 
+/* 动画敏感用户:骨架动画静止为柔和底色,不牺牲可读性 */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line {
+    animation: none;
+  }
+}
+
 /* ---------- 右栏卡片 ---------- */
 
 .rail-card {

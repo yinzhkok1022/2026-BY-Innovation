@@ -155,12 +155,12 @@ function goDetail(techId) {
           <div v-else-if="searched && cards.length === 0" class="empty-state">
             <p>{{ message }}</p>
             <div class="empty-state__tags">
-              <span
+              <button
                 v-for="t in hotTags.slice(0, 6)"
                 :key="t.tag"
                 class="tag-pill tag-pill--action"
                 @click="useTag(t.tag)"
-              >{{ t.tag }}</span>
+              >{{ t.tag }}</button>
             </div>
           </div>
 

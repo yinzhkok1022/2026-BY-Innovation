@@ -92,7 +92,13 @@ function resetFilters() {
 
     <ul v-else class="tech-rows">
       <li v-for="tech in filtered" :key="tech.id" class="tech-row">
-        <span class="tech-row__name" @click="router.push('/tech/' + encodeURIComponent(tech.id))">{{ tech.name }}</span>
+        <span
+          class="tech-row__name"
+          role="button"
+          tabindex="0"
+          @click="router.push('/tech/' + encodeURIComponent(tech.id))"
+          @keydown.enter="router.push('/tech/' + encodeURIComponent(tech.id))"
+        >{{ tech.name }}</span>
         <span class="tech-row__dept">{{ tech.department }}</span>
         <span class="tech-row__tags">
           <span v-for="tag in tech.tags" :key="tag" class="tag-pill">{{ tag }}</span>

@@ -69,7 +69,12 @@ function goMap(booth) {
         v-for="booth in validBooths"
         :key="booth.id"
         class="booth-mini-map__booth"
+        role="button"
+        tabindex="0"
+        :aria-label="`展台 ${booth.id} ${booth.name}`"
         @click="goMap(booth)"
+        @keydown.enter.prevent="goMap(booth)"
+        @keydown.space.prevent="goMap(booth)"
       >
         <rect
           :x="booth.x"

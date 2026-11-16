@@ -69,7 +69,8 @@ async function onSend() {
   position: fixed;
   right: 28px;
   bottom: 28px;
-  width: 360px;
+  /* 窄屏 / 高 DPI 缩放下不溢出视口 */
+  width: min(360px, calc(100vw - 32px));
   height: 480px;
   display: flex;
   flex-direction: column;
@@ -78,6 +79,14 @@ async function onSend() {
   box-shadow: 0 12px 40px rgba(10, 20, 70, 0.45);
   overflow: hidden;
   z-index: 100;
+}
+
+@media (max-width: 720px) {
+  .chat-panel {
+    right: 16px;
+    bottom: 16px;
+    height: min(480px, calc(100vh - 32px));
+  }
 }
 
 .chat-panel__head {
