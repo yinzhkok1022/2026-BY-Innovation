@@ -1,16 +1,19 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import HomeView from '../views/HomeView.vue'
-import TechDetailView from '../views/TechDetailView.vue'
-import BoothMapView from '../views/BoothMapView.vue'
-import AllTechView from '../views/AllTechView.vue'
-import FavoritesView from '../views/FavoritesView.vue'
-import AboutView from '../views/AboutView.vue'
-import AdminHomeView from '../views/admin/AdminHomeView.vue'
-import ImportView from '../views/admin/ImportView.vue'
-import PPTImportView from '../views/admin/PPTImportView.vue'
-import LlmConfigView from '../views/admin/LlmConfigView.vue'
-import LoginView from '../views/admin/LoginView.vue'
 import { ADMIN_TOKEN_KEY } from '../stores/auth'
+
+// 视图全部懒加载:首包只含首页,管理端与二级页面按需分包
+const HomeView = () => import('../views/HomeView.vue')
+const TechDetailView = () => import('../views/TechDetailView.vue')
+const BoothMapView = () => import('../views/BoothMapView.vue')
+const AllTechView = () => import('../views/AllTechView.vue')
+const FavoritesView = () => import('../views/FavoritesView.vue')
+const AboutView = () => import('../views/AboutView.vue')
+const AdminHomeView = () => import('../views/admin/AdminHomeView.vue')
+const ImportView = () => import('../views/admin/ImportView.vue')
+const PPTImportView = () => import('../views/admin/PPTImportView.vue')
+const LlmConfigView = () => import('../views/admin/LlmConfigView.vue')
+const LoginView = () => import('../views/admin/LoginView.vue')
+const NotFoundView = () => import('../views/NotFoundView.vue')
 
 const router = createRouter({
   history: createWebHistory(),
@@ -26,6 +29,8 @@ const router = createRouter({
     { path: '/admin/import', name: 'admin-import', component: ImportView },
     { path: '/admin/import/ppt', name: 'admin-import-ppt', component: PPTImportView },
     { path: '/admin/llm', name: 'admin-llm', component: LlmConfigView },
+    // 深层路由直开/刷新不 404,未知路径统一引导回首页
+    { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView },
   ],
 })
 

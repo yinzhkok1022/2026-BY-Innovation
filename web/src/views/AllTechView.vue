@@ -11,10 +11,22 @@ const allTechs = ref([])
 const department = ref('')
 const field = ref('')
 const selectedTags = ref([])
+const loading = ref(true)
+const loadError = ref(false)
 
-onMounted(async () => {
-  allTechs.value = await fetchTechs()
-})
+async function load() {
+  loading.value = true
+  loadError.value = false
+  try {
+    allTechs.value = await fetchTechs()
+  } catch {
+    loadError.value = true
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
 
 const departments = computed(() => [...new Set(allTechs.value.map((t) => t.department))])
 const fields = computed(() => [...new Set(allTechs.value.map((t) => t.field))])
@@ -69,11 +81,18 @@ function resetFilters() {
 
     <p class="all-tech__count">共 {{ filtered.length }} 项</p>
 
-    <p v-if="filtered.length === 0" class="all-tech__empty">没有符合筛选条件的技术成果,试试放宽条件。</p>
+    <p v-if="loading" class="all-tech__empty">加载中…</p>
+
+    <div v-else-if="loadError" class="all-tech__empty">
+      <p>技术列表加载失败,请稍后重试。</p>
+      <button class="all-tech__retry" @click="load">重新加载</button>
+    </div>
+
+    <p v-else-if="filtered.length === 0" class="all-tech__empty">没有符合筛选条件的技术成果,试试放宽条件。</p>
 
     <ul v-else class="tech-rows">
       <li v-for="tech in filtered" :key="tech.id" class="tech-row">
-        <span class="tech-row__name" @click="router.push('/tech/' + tech.id)">{{ tech.name }}</span>
+        <span class="tech-row__name" @click="router.push('/tech/' + encodeURIComponent(tech.id))">{{ tech.name }}</span>
         <span class="tech-row__dept">{{ tech.department }}</span>
         <span class="tech-row__tags">
           <span v-for="tag in tech.tags" :key="tag" class="tag-pill">{{ tag }}</span>
@@ -88,7 +107,7 @@ function resetFilters() {
             <path d="M12 4l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 9.7l5.4-.8z" />
           </svg>
         </button>
-        <button class="tech-row__detail" @click="router.push('/tech/' + tech.id)">查看详情</button>
+        <button class="tech-row__detail" @click="router.push('/tech/' + encodeURIComponent(tech.id))">查看详情</button>
       </li>
     </ul>
   </div>
@@ -169,6 +188,20 @@ function resetFilters() {
   padding: 48px;
   text-align: center;
   color: #9fb0ea;
+}
+
+.all-tech__retry {
+  margin-top: 12px;
+  padding: 6px 18px;
+  border: 1px solid #6d5bd0;
+  border-radius: 999px;
+  background: transparent;
+  color: #9d8fee;
+  cursor: pointer;
+}
+
+.all-tech__retry:hover {
+  background: rgba(109, 91, 208, 0.2);
 }
 
 .tech-rows {

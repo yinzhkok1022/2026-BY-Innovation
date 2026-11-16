@@ -10,12 +10,24 @@ const favorites = useFavorites()
 
 const allTechs = ref([])
 const boothNameById = ref({})
+const loading = ref(true)
+const loadError = ref(false)
 
-onMounted(async () => {
-  const [techs, booths] = await Promise.all([fetchTechs(), fetchBooths()])
-  allTechs.value = techs
-  boothNameById.value = Object.fromEntries(booths.map((b) => [b.id, b.name]))
-})
+async function load() {
+  loading.value = true
+  loadError.value = false
+  try {
+    const [techs, booths] = await Promise.all([fetchTechs(), fetchBooths()])
+    allTechs.value = techs
+    boothNameById.value = Object.fromEntries(booths.map((b) => [b.id, b.name]))
+  } catch {
+    loadError.value = true
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
 
 const favCards = computed(() =>
   favorites.ids
@@ -37,7 +49,14 @@ const favCards = computed(() =>
   <div class="favorites">
     <h1>我的收藏</h1>
 
-    <div v-if="favCards.length === 0" class="favorites__empty">
+    <div v-if="loading" class="favorites__empty">加载中…</div>
+
+    <div v-else-if="loadError" class="favorites__empty">
+      <p>收藏页加载失败,请稍后重试。</p>
+      <button class="favorites__retry" @click="load">重新加载</button>
+    </div>
+
+    <div v-else-if="favCards.length === 0" class="favorites__empty">
       还没有收藏,去首页看看推荐吧
     </div>
 
@@ -46,7 +65,7 @@ const favCards = computed(() =>
         v-for="card in favCards"
         :key="card.tech_id"
         :card="card"
-        @detail="(id) => router.push('/tech/' + id)"
+        @detail="(id) => router.push('/tech/' + encodeURIComponent(id))"
       />
     </div>
   </div>
@@ -61,6 +80,20 @@ const favCards = computed(() =>
   color: #ffffff;
   font-size: 24px;
   margin-bottom: 20px;
+}
+
+.favorites__retry {
+  margin-top: 12px;
+  padding: 6px 18px;
+  border: 1px solid #6d5bd0;
+  border-radius: 999px;
+  background: transparent;
+  color: #9d8fee;
+  cursor: pointer;
+}
+
+.favorites__retry:hover {
+  background: rgba(109, 91, 208, 0.2);
 }
 
 .favorites__empty {

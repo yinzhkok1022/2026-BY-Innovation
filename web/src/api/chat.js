@@ -1,10 +1,4 @@
-async function request(path, options) {
-  const resp = await fetch('/api' + path, options)
-  if (!resp.ok) {
-    throw new Error(`请求失败: ${resp.status}`)
-  }
-  return resp.json()
-}
+import { request } from './client'
 
 export function chat(messages, techId) {
   return request('/chat', {

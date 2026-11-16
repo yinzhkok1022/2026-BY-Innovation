@@ -9,14 +9,26 @@ const router = useRouter()
 
 const booths = ref([])
 const selectedId = ref('')
+const loading = ref(true)
+const loadError = ref(false)
 
-onMounted(async () => {
-  booths.value = await fetchBooths()
-  const target = route.query.booth
-  if (target && booths.value.some((b) => b.id === target)) {
-    selectedId.value = target
+async function load() {
+  loading.value = true
+  loadError.value = false
+  try {
+    booths.value = await fetchBooths()
+    const target = route.query.booth
+    if (target && booths.value.some((b) => b.id === target)) {
+      selectedId.value = target
+    }
+  } catch {
+    loadError.value = true
+  } finally {
+    loading.value = false
   }
-})
+}
+
+onMounted(load)
 
 watch(
   () => route.query.booth,
@@ -27,10 +39,15 @@ watch(
   },
 )
 
-const zones = computed(() => zonesFrom(booths.value))
+const zones = computed(() => zonesFrom(validBooths.value))
+
+// 坐标不完整的展台不参与地图渲染,避免脏数据让整张地图空白
+const validBooths = computed(() =>
+  booths.value.filter((b) => [b.x, b.y, b.w, b.h].every((v) => Number.isFinite(v))),
+)
 
 function zoneColor(zone) {
-  return paletteZoneColor(booths.value, zone)
+  return paletteZoneColor(validBooths.value, zone)
 }
 
 const selected = computed(() => booths.value.find((b) => b.id === selectedId.value) || null)
@@ -40,7 +57,7 @@ function selectBooth(booth) {
 }
 
 function goTech(techId) {
-  router.push('/tech/' + techId)
+  router.push('/tech/' + encodeURIComponent(techId))
 }
 </script>
 
@@ -48,6 +65,14 @@ function goTech(techId) {
   <div class="map-page">
     <h1>展台地图</h1>
 
+    <div v-if="loading" class="map-error">加载中…</div>
+
+    <div v-else-if="loadError" class="map-error">
+      <p>展台地图加载失败,请稍后重试。</p>
+      <button class="map-error__retry" @click="load">重新加载</button>
+    </div>
+
+    <template v-else>
     <div class="map-legend">
       <span v-for="item in zones" :key="item.zone" class="map-legend__item">
         <span class="map-legend__dot" :style="{ background: item.color }" />
@@ -61,7 +86,7 @@ function goTech(techId) {
           <rect x="0" y="0" width="100" height="60" rx="3" fill="#131f52" />
           <text x="50" y="57" text-anchor="middle" font-size="2.4" fill="#5a6aa8">展馆平面示意图</text>
           <g
-            v-for="booth in booths"
+            v-for="booth in validBooths"
             :key="booth.id"
             class="map-booth"
             :class="{ 'map-booth--active': booth.id === selectedId }"
@@ -120,12 +145,33 @@ function goTech(techId) {
         <p>从地图中选择一个展台,查看这里的技术成果与交流专家。</p>
       </aside>
     </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
 .map-page {
   color: #b9c2ea;
+}
+
+.map-error {
+  padding: 48px;
+  text-align: center;
+  color: #9fb0ea;
+}
+
+.map-error__retry {
+  margin-top: 12px;
+  padding: 6px 18px;
+  border: 1px solid #6d5bd0;
+  border-radius: 999px;
+  background: transparent;
+  color: #9d8fee;
+  cursor: pointer;
+}
+
+.map-error__retry:hover {
+  background: rgba(109, 91, 208, 0.2);
 }
 
 .map-page h1 {

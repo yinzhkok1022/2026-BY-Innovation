@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchBooths, fetchHotTags, fetchTechs, recommend } from '../api'
 import TechCard from '../components/TechCard.vue'
@@ -18,12 +18,28 @@ const message = ref('')
 const allTechs = ref([])
 const hotTags = ref([])
 const booths = ref([])
+const railError = ref(false)
 
-onMounted(async () => {
-  const [techs, tags, boothList] = await Promise.all([fetchTechs(), fetchHotTags(), fetchBooths()])
-  allTechs.value = techs
-  hotTags.value = tags
-  booths.value = boothList
+// 搜索请求序号:连点热门标签/连续搜索时,旧响应不得覆盖新结果
+let searchSeq = 0
+// 骨架卡最短展示时间的定时器,卸载时清理
+let skeletonTimer = null
+
+async function loadRail() {
+  railError.value = false
+  try {
+    const [techs, tags, boothList] = await Promise.all([fetchTechs(), fetchHotTags(), fetchBooths()])
+    allTechs.value = techs
+    hotTags.value = tags
+    booths.value = boothList
+  } catch {
+    railError.value = true
+  }
+}
+
+onMounted(loadRail)
+onUnmounted(() => {
+  if (skeletonTimer) clearTimeout(skeletonTimer)
 })
 
 const boothNameById = computed(() =>
@@ -53,23 +69,28 @@ const highlightBoothId = computed(() =>
 
 async function onSearch() {
   const q = query.value.trim()
-  if (!q) return
+  if (!q || searching.value) return
+  const seq = ++searchSeq
   searching.value = true
   try {
     // 骨架卡至少展示 600ms 再淡入结果
     const [result] = await Promise.all([
       recommend(q),
-      new Promise((resolve) => setTimeout(resolve, 600)),
+      new Promise((resolve) => {
+        skeletonTimer = setTimeout(resolve, 600)
+      }),
     ])
+    if (seq !== searchSeq) return // 已有更新的搜索,丢弃本次旧响应
     cards.value = result.cards
     message.value = result.message || ''
     searched.value = true
   } catch (err) {
-    message.value = '推荐服务暂时不可用,请稍后重试'
+    if (seq !== searchSeq) return
+    message.value = err.message || '推荐服务暂时不可用,请稍后重试'
     searched.value = true
     cards.value = []
   } finally {
-    searching.value = false
+    if (seq === searchSeq) searching.value = false
   }
 }
 
@@ -79,7 +100,7 @@ function useTag(tag) {
 }
 
 function goDetail(techId) {
-  router.push('/tech/' + techId)
+  router.push('/tech/' + encodeURIComponent(techId))
 }
 </script>
 
@@ -124,6 +145,11 @@ function goDetail(techId) {
                 <div class="skeleton-line skeleton-line--short" />
               </div>
             </div>
+          </div>
+
+          <div v-else-if="railError" class="empty-state">
+            <p>技术列表加载失败,请稍后重试</p>
+            <button class="tag-pill tag-pill--action" @click="loadRail">重新加载</button>
           </div>
 
           <div v-else-if="searched && cards.length === 0" class="empty-state">

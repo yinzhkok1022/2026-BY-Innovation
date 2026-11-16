@@ -15,8 +15,9 @@ const favorites = useFavorites()
 const favorited = computed(() => favorites.has(props.card.tech_id))
 
 // 示意图裁剪照片仅覆盖前三项演示技术,其余技术回退渐变占位
+// 派生值用 computed:卡片复用/切换时随 props 响应式更新,tech_id 缺失也不抛错
 const techPhotos = { T001: photoT001, T002: photoT002, T003: photoT003 }
-const photo = techPhotos[props.card.tech_id] || ''
+const photo = computed(() => techPhotos[props.card.tech_id] || '')
 
 function onFavorite() {
   favorites.toggle(props.card.tech_id)
@@ -38,8 +39,10 @@ function hashCode(str) {
   return Math.abs(h)
 }
 
-const gradient = gradients[hashCode(props.card.tech_id) % gradients.length]
-const initial = props.card.name.slice(0, 2)
+const gradient = computed(() =>
+  gradients[hashCode(String(props.card.tech_id || '')) % gradients.length],
+)
+const initial = computed(() => String(props.card.name || '').slice(0, 2))
 const badgeColors = { 1: '#f5a623', 2: '#8b93a7', 3: '#e8843c' }
 </script>
 

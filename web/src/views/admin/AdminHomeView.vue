@@ -7,6 +7,18 @@ import { useAuth } from '../../stores/auth'
 const router = useRouter()
 const auth = useAuth()
 const stats = ref(null)
+const loadError = ref(false)
+
+async function loadStats() {
+  loadError.value = false
+  try {
+    stats.value = await fetchStats()
+  } catch {
+    loadError.value = true
+  }
+}
+
+onMounted(loadStats)
 
 const cards = [
   { key: 'tech_count', label: '技术成果总数', icon: '🧪' },
@@ -15,10 +27,6 @@ const cards = [
   { key: 'department_count', label: '部门数量', icon: '🏢' },
   { key: 'search_count', label: '累计搜索次数', icon: '🔍' },
 ]
-
-onMounted(async () => {
-  stats.value = await fetchStats()
-})
 
 async function onLogout() {
   await auth.logout()
@@ -52,6 +60,15 @@ async function onLogout() {
           <p class="stat-card__label">{{ card.label }}</p>
         </div>
       </div>
+    </div>
+
+    <div v-else-if="loadError" class="admin-home__error">
+      <p>统计数据加载失败,请稍后重试。</p>
+      <el-button size="small" @click="loadStats">重新加载</el-button>
+    </div>
+
+    <div v-else class="admin-home__error">
+      <p>加载中…</p>
     </div>
 
     <section class="admin-home__todo">

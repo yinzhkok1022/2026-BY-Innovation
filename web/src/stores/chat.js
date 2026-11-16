@@ -2,6 +2,9 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { chat } from '../api/chat'
 
+// 本地消息上限:防止长会话内存单调增长(后端每次也只取最近 20 条)
+const MAX_LOCAL_MESSAGES = 200
+
 export const useChat = defineStore('chat', () => {
   const visible = ref(false)
   const messages = ref([]) // {role: 'user'|'assistant'|'notice', content}
@@ -9,11 +12,21 @@ export const useChat = defineStore('chat', () => {
   const techName = ref('')
   const sending = ref(false)
 
+  // 会话代数:清空/切换话题后,仍在途的旧请求回包一律丢弃
+  let conversationSeq = 0
+
+  function pushMessage(message) {
+    messages.value.push(message)
+    if (messages.value.length > MAX_LOCAL_MESSAGES) {
+      messages.value = messages.value.slice(-MAX_LOCAL_MESSAGES)
+    }
+  }
+
   function openPanel({ id = null, name = '' } = {}) {
     if (id && id !== techId.value && messages.value.length > 0) {
-      messages.value.push({ role: 'notice', content: '已切换话题上下文' })
+      pushMessage({ role: 'notice', content: '已切换话题上下文' })
     }
-    if (id !== undefined) techId.value = id
+    techId.value = id
     techName.value = name
     visible.value = true
   }
@@ -23,13 +36,16 @@ export const useChat = defineStore('chat', () => {
   }
 
   function resetConversation() {
+    conversationSeq += 1 // 在途请求的回包不再写入新会话
+    sending.value = false
     messages.value = []
   }
 
   async function send(text) {
     const content = text.trim()
     if (!content || sending.value) return
-    messages.value.push({ role: 'user', content })
+    const seq = conversationSeq
+    pushMessage({ role: 'user', content })
     sending.value = true
     try {
       // 只把 user/assistant 消息交给后端,本地 notice 不参与请求
@@ -38,11 +54,13 @@ export const useChat = defineStore('chat', () => {
         .slice(-20)
         .map((m) => ({ role: m.role, content: m.content }))
       const result = await chat(history, techId.value)
-      messages.value.push({ role: 'assistant', content: result.reply })
+      if (seq !== conversationSeq) return // 会话已被清空/切换,丢弃旧回包
+      pushMessage({ role: 'assistant', content: result.reply })
     } catch (err) {
-      messages.value.push({ role: 'assistant', content: '抱歉,对话服务暂时不可用,请稍后重试。' })
+      if (seq !== conversationSeq) return
+      pushMessage({ role: 'assistant', content: err.message || '抱歉,对话服务暂时不可用,请稍后重试。' })
     } finally {
-      sending.value = false
+      if (seq === conversationSeq) sending.value = false
     }
   }
 

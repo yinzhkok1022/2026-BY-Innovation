@@ -13,19 +13,34 @@ const chat = useChat()
 
 const detail = ref(null)
 const notFound = ref(false)
+const loadFailed = ref(false)
 const loading = ref(true)
 
+// 请求序号:快速切换技术时,慢响应不得覆盖后发起的详情
+let loadSeq = 0
+
 async function load(techId) {
+  const seq = ++loadSeq
   loading.value = true
   notFound.value = false
+  loadFailed.value = false
   try {
-    detail.value = await fetchTech(techId)
+    const result = await fetchTech(techId)
+    if (seq !== loadSeq) return
+    detail.value = result
   } catch (err) {
+    if (seq !== loadSeq) return
     detail.value = null
-    notFound.value = true
+    // 404 是确定性的"不存在",其余(网络/超时/5xx)给可重试的错误态
+    notFound.value = err.status === 404
+    loadFailed.value = !notFound.value
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
+}
+
+function retryLoad() {
+  if (route.params.id) load(route.params.id)
 }
 
 onMounted(() => load(route.params.id))
@@ -50,6 +65,10 @@ function toggleFavorite() {
 
     <p v-if="loading" class="tech-detail__loading">加载中…</p>
     <p v-else-if="notFound" class="tech-detail__missing">未找到该技术成果,可能已被移除。</p>
+    <div v-else-if="loadFailed" class="tech-detail__missing">
+      <p>详情加载失败,请稍后重试。</p>
+      <button class="tech-detail__retry" @click="retryLoad">重新加载</button>
+    </div>
 
     <template v-else-if="tech">
       <header class="tech-detail__header">
@@ -81,7 +100,7 @@ function toggleFavorite() {
                 <p class="booth-box__no">展台号: {{ booth?.id }}</p>
                 <p class="booth-box__intro">{{ booth?.intro }}</p>
               </div>
-              <button class="booth-box__go" @click="router.push('/map?booth=' + booth?.id)">
+              <button class="booth-box__go" @click="router.push('/map?booth=' + encodeURIComponent(booth?.id || ''))">
                 前往展台 →
               </button>
             </div>
@@ -146,6 +165,20 @@ function toggleFavorite() {
 .tech-detail__loading,
 .tech-detail__missing {
   padding: 40px 0;
+}
+
+.tech-detail__retry {
+  margin-top: 12px;
+  padding: 6px 18px;
+  border: 1px solid #6d5bd0;
+  border-radius: 999px;
+  background: transparent;
+  color: #6d5bd0;
+  cursor: pointer;
+}
+
+.tech-detail__retry:hover {
+  background: rgba(109, 91, 208, 0.15);
 }
 
 .tech-detail__header {

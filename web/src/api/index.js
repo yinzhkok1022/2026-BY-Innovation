@@ -1,10 +1,4 @@
-async function request(path, options) {
-  const resp = await fetch('/api' + path, options)
-  if (!resp.ok) {
-    throw new Error(`请求失败: ${resp.status}`)
-  }
-  return resp.json()
-}
+import { request } from './client'
 
 export function recommend(query) {
   return request('/recommend', {
@@ -27,5 +21,5 @@ export function fetchTechs() {
 }
 
 export function fetchTech(id) {
-  return request(`/techs/${id}`)
+  return request(`/techs/${encodeURIComponent(id)}`)
 }

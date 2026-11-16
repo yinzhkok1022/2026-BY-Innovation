@@ -1,5 +1,6 @@
 import router from '../router'
 import { ADMIN_TOKEN_KEY } from '../stores/auth'
+import { request, requestBlob } from './client'
 
 function authHeaders() {
   let token = ''
@@ -11,8 +12,7 @@ function authHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
-function handleUnauthorized(resp) {
-  if (resp.status !== 401) return false
+function onUnauthorized() {
   try {
     localStorage.removeItem(ADMIN_TOKEN_KEY)
   } catch {
@@ -25,77 +25,50 @@ function handleUnauthorized(resp) {
       query: { redirect: window.location.pathname + window.location.search },
     })
   }
-  return true
 }
 
-async function request(path, options = {}) {
-  const resp = await fetch('/api' + path, {
+// 管理端统一入口:自动带 token、401 时清 token 并软跳登录
+function adminRequest(path, options = {}) {
+  return request(path, {
+    unauthorized: onUnauthorized,
     ...options,
     headers: { ...authHeaders(), ...(options.headers || {}) },
   })
-  if (!resp.ok) {
-    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
-    const body = await resp.json().catch(() => ({}))
-    throw new Error(body.detail || `请求失败: ${resp.status}`)
-  }
-  return resp.json()
 }
 
 export function fetchStats() {
-  return request('/admin/stats')
+  return adminRequest('/admin/stats')
 }
 
-export async function downloadTemplate() {
-  const resp = await fetch('/api/admin/template', { headers: authHeaders() })
-  if (!resp.ok) {
-    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
-    throw new Error(`请求失败: ${resp.status}`)
-  }
-  return resp.blob()
+export function downloadTemplate() {
+  return requestBlob('/admin/template', { headers: authHeaders(), unauthorized: onUnauthorized })
 }
 
-export async function validateImport(file) {
+async function uploadForm(path, file) {
   const form = new FormData()
   form.append('file', file)
-  const resp = await fetch('/api/admin/import/validate', {
-    method: 'POST',
-    headers: authHeaders(),
-    body: form,
-  })
-  if (!resp.ok) {
-    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
-    const body = await resp.json().catch(() => ({}))
-    throw new Error(body.detail || `请求失败: ${resp.status}`)
-  }
-  return resp.json()
+  // FormData 交由浏览器设置 Content-Type(含 boundary),不要手工覆盖
+  return adminRequest(path, { method: 'POST', body: form })
+}
+
+export function validateImport(file) {
+  return uploadForm('/admin/import/validate', file)
 }
 
 export function commitImport(rows) {
-  return request('/admin/import/commit', {
+  return adminRequest('/admin/import/commit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rows }),
   })
 }
 
-export async function validatePpt(file) {
-  const form = new FormData()
-  form.append('file', file)
-  const resp = await fetch('/api/admin/import/ppt/validate', {
-    method: 'POST',
-    headers: authHeaders(),
-    body: form,
-  })
-  if (!resp.ok) {
-    if (handleUnauthorized(resp)) throw new Error('未登录或登录已过期')
-    const body = await resp.json().catch(() => ({}))
-    throw new Error(body.detail || `请求失败: ${resp.status}`)
-  }
-  return resp.json()
+export function validatePpt(file) {
+  return uploadForm('/admin/import/ppt/validate', file)
 }
 
 export function revalidatePptCard(fields) {
-  return request('/admin/import/ppt/revalidate', {
+  return adminRequest('/admin/import/ppt/revalidate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fields }),
@@ -103,11 +76,11 @@ export function revalidatePptCard(fields) {
 }
 
 export function fetchLlmConfig() {
-  return request('/admin/llm-config')
+  return adminRequest('/admin/llm-config')
 }
 
 export function saveLlmConfig(payload) {
-  return request('/admin/llm-config', {
+  return adminRequest('/admin/llm-config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

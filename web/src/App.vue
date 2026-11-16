@@ -11,7 +11,10 @@ const isStandalone = computed(
 </script>
 
 <template>
-  <router-view v-if="isStandalone" />
+  <!-- 管理端为浅色工作台底:避免深色 body 上出现低对比度的深色文字 -->
+  <div v-if="isStandalone" class="standalone-shell">
+    <router-view />
+  </div>
   <div v-else class="app-shell">
     <SideNav />
     <main class="page">
@@ -19,3 +22,10 @@ const isStandalone = computed(
     </main>
   </div>
 </template>
+
+<style scoped>
+.standalone-shell {
+  min-height: 100vh;
+  background: linear-gradient(180deg, #f5f7ff 0%, #e9edff 100%);
+}
+</style>

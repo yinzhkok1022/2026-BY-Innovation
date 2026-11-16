@@ -17,16 +17,23 @@ function zoneColor(zone) {
 
 const pinBooth = computed(() => props.booths.find((b) => b.id === props.highlightId) || null)
 
+// 只取坐标完整的展台参与取景/渲染,任一脏数据(非数值 x/y/w/h)不至于让整张地图消失
+const validBooths = computed(() =>
+  props.booths.filter(
+    (b) => [b.x, b.y, b.w, b.h].every((v) => Number.isFinite(v)),
+  ),
+)
+
 // 展台坐标只占图纸一角时按内容包围盒自适应取景,并锁定 100:60 外框比例
 const fit = computed(() => {
-  if (!props.booths.length) {
+  if (!validBooths.value.length) {
     return { x: 0, y: 0, w: 100, h: 60, labelSize: 2.8, pinScale: 1 }
   }
   const pad = 2
-  const minX = Math.min(...props.booths.map((b) => b.x)) - pad
-  const minY = Math.min(...props.booths.map((b) => b.y)) - pad
-  const maxX = Math.max(...props.booths.map((b) => b.x + b.w)) + pad
-  const maxY = Math.max(...props.booths.map((b) => b.y + b.h)) + pad
+  const minX = Math.min(...validBooths.value.map((b) => b.x)) - pad
+  const minY = Math.min(...validBooths.value.map((b) => b.y)) - pad
+  const maxX = Math.max(...validBooths.value.map((b) => b.x + b.w)) + pad
+  const maxY = Math.max(...validBooths.value.map((b) => b.y + b.h)) + pad
   const cx = (minX + maxX) / 2
   const cy = (minY + maxY) / 2
   let w = maxX - minX
@@ -46,7 +53,7 @@ const fit = computed(() => {
 })
 
 function goMap(booth) {
-  router.push('/map?booth=' + booth.id)
+  router.push('/map?booth=' + encodeURIComponent(booth.id))
 }
 </script>
 
@@ -59,7 +66,7 @@ function goMap(booth) {
     >
       <rect :x="fit.x" :y="fit.y" :width="fit.w" :height="fit.h" rx="4" fill="#e4eaff" />
       <g
-        v-for="booth in booths"
+        v-for="booth in validBooths"
         :key="booth.id"
         class="booth-mini-map__booth"
         @click="goMap(booth)"

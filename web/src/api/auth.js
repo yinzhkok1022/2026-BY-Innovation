@@ -1,11 +1,4 @@
-async function request(path, options) {
-  const resp = await fetch('/api' + path, options)
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => ({}))
-    throw new Error(body.detail || `请求失败: ${resp.status}`)
-  }
-  return resp.json()
-}
+import { request } from './client'
 
 export function adminLogin(payload) {
   return request('/admin/login', {

@@ -85,7 +85,8 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
       mimeType: 'application/octet-stream',
       buffer: Buffer.from('this is not an excel file'),
     })
-    await expect(page.locator('.el-message')).toContainText('文件解析失败')
+    // 非 zip 魔数被服务端上传守卫拦截(415),提示 Office 文件校验失败
+    await expect(page.locator('.el-message')).toContainText('不是有效的 Office 文件')
   })
 
   test('错误行给出明细且禁止提交', async ({ page }) => {
