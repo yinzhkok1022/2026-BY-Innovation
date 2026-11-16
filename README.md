@@ -21,12 +21,14 @@ data/      模拟成果库 JSON(20 条技术 / 10 个展台 / 12 位专家 / 部
 ```bash
 cd server
 python -m venv .venv
-.venv/Scripts/pip install -r requirements-dev.txt -c constraints.txt   # Linux/macOS: .venv/bin/pip
+.venv/Scripts/pip install --require-hashes -r requirements-dev.lock   # Linux/macOS: .venv/bin/pip
 .venv/Scripts/uvicorn app.main:app --port 8000  # Linux/macOS: .venv/bin/uvicorn
 ```
 
-- 生产部署只装运行时依赖:`pip install -r requirements.txt -c constraints.txt`(pytest 等测试依赖在 `requirements-dev.txt`)。
-- `constraints.txt` 锁定全部传递依赖的精确版本,保证干净环境可复现。
+- 依赖分两层:`requirements*.txt`(宽松版本约束,供升级时调整)+ `constraints.txt`(全量精确版本)+ `requirements.lock` / `requirements-dev.lock`(带 SHA256 哈希的锁文件,`--require-hashes` 安装,防供应链篡改)。
+- 生产部署只装运行时依赖:`pip install --require-hashes -r requirements.lock`(pytest 等测试依赖在 `requirements-dev.lock`)。
+- 版本升级流程:改 `requirements*.txt` → `pip-compile ... -c constraints.txt --generate-hashes -o requirements*.lock` 重新生成锁文件。
+- CI(GitHub Actions,`.github/workflows/ci.yml`):Python 3.10/3.12/3.14 矩阵跑 pytest,Node 20/22 跑 vitest 与构建,通过后跑 Playwright e2e。
 
 健康检查:<http://127.0.0.1:8000/api/health>
 
@@ -106,7 +108,7 @@ cd server && .venv/Scripts/uvicorn app.main:app --port 8000 --workers 1
 
 - 后端检测到 `web/dist/` 存在时自动托管:非 `/api` 路径命中文件则返回文件,否则回退 `index.html`(深层路由如 `/tech/T001` 直开/刷新不 404)。
 - 健康检查探活:`GET /api/health`。
-- 多 worker 注意:token 为进程内存态,`--workers N` 会导致管理后台门禁随机 401,当前以单 worker 部署为准(原型阶段约定)。
+- 管理后台口令:对外部署前用 `python scripts/hash_password.py` 生成 `ADMIN_PASSWORD_HASH` 写入 `server/.env`(pbkdf2 哈希存储,配置后可删除明文 `ADMIN_PASSWORD`);登录会话为 HMAC 签名 token(重启不失效、多 worker 验证一致),仅登出吊销名单为进程内存态,单 worker 部署可完全避免。
 
 ## 模拟数据说明
 

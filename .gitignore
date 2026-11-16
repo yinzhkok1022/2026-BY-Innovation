@@ -20,7 +20,12 @@ server/.llm-config.json
 
 # E2E 看护测试产物
 web/test-results/
+web/test-results*/
 web/playwright-report/
+web/playwright-report*/
+
+# pytest 本地临时输出(--basetemp)
+server/.pytest-tmp/
 
 # 开发运行产物
 web/.vite/
