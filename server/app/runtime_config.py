@@ -8,12 +8,16 @@ INNOVATION_LLM_CONFIG_FILE 指向临时文件隔离。settings 单例在每次
 import ipaddress
 import json
 import os
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.config import settings
 
 _FIELDS = ("mock_ai", "llm_base_url", "llm_api_key", "llm_model")
+
+# 并发保存串行化:防止两个保存请求交错写坏配置文件
+_SAVE_LOCK = threading.Lock()
 
 
 def validate_base_url(url: str) -> None:
@@ -92,27 +96,47 @@ def validate_effective_llm() -> None:
         raise RuntimeError(f"LLM_BASE_URL 不合规:{exc}") from exc
 
 
+def _atomic_write_json(path: Path, data: dict) -> None:
+    """临时文件 + os.replace 原子替换,任何时刻磁盘上不会有半截配置。"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def save_runtime(cfg: dict) -> dict:
     """合并保存并热生效;违反红线时抛 ValueError(路由转 400)。
 
-    api_key 为空串表示保留已配置值,避免界面回显掩码后误清空。
+    部分字段语义:字段值为 None 表示"本次未提供",保留当前生效值,
+    防止只改一个开关的 POST 把其余配置静默覆盖回默认;
+    llm_api_key 额外约定空串同样保留(前端密码框回显掩码不能反灌),
+    需要吊销密钥时显式传 clear_api_key=True。
     """
     eff = effective_settings()
+
+    def merge(field: str) -> str:
+        value = cfg.get(field)
+        if value is None:
+            return eff[field]
+        return value if isinstance(value, str) else str(value)
+
     merged = {
-        "mock_ai": bool(cfg.get("mock_ai", eff["mock_ai"])),
-        "llm_base_url": str(cfg.get("llm_base_url") or ""),
-        "llm_api_key": str(cfg.get("llm_api_key") or "") or eff["llm_api_key"],
-        "llm_model": str(cfg.get("llm_model") or ""),
+        "mock_ai": bool(cfg["mock_ai"]) if cfg.get("mock_ai") is not None else eff["mock_ai"],
+        "llm_base_url": merge("llm_base_url"),
+        "llm_api_key": merge("llm_api_key"),
+        "llm_model": merge("llm_model"),
     }
+    if cfg.get("clear_api_key"):
+        merged["llm_api_key"] = ""
+    else:
+        merged["llm_api_key"] = merged["llm_api_key"] or eff["llm_api_key"]
     if not merged["mock_ai"] and not (
         merged["llm_base_url"] and merged["llm_api_key"] and merged["llm_model"]
     ):
         raise ValueError("真实 LLM 模式需要配置 base_url、api_key 与 model")
     if merged["llm_base_url"]:
         validate_base_url(merged["llm_base_url"])
-    config_path().write_text(
-        json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    with _SAVE_LOCK:
+        _atomic_write_json(config_path(), merged)
     apply_to_settings(merged)
     return merged
 
@@ -120,4 +144,7 @@ def save_runtime(cfg: dict) -> dict:
 def masked_key(key: str) -> str:
     if not key:
         return ""
+    # 短 key(测试/临时凭据)不回显任何明文片段,否则 4 字符会被整段吐出
+    if len(key) <= 8:
+        return "••••"
     return "••••" + key[-4:]

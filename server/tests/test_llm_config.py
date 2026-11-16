@@ -108,3 +108,43 @@ async def test_save_rejects_unsafe_base_url(client, isolated_config, admin_heade
 async def test_save_accepts_public_https_url(client, isolated_config, admin_headers):
     resp = await client.post("/api/admin/llm-config", json=REAL_PAYLOAD, headers=admin_headers)
     assert resp.status_code == 200
+
+
+async def test_short_key_fully_masked(client, isolated_config, admin_headers):
+    """短 key 不得经 GET 回显任何明文片段(长度 ≤4 时旧实现会整段吐出)。"""
+    await client.post("/api/admin/llm-config", json={
+        **REAL_PAYLOAD, "llm_api_key": "sk12",
+    }, headers=admin_headers)
+    body = (await client.get("/api/admin/llm-config", headers=admin_headers)).json()
+    assert body["llm_api_key"] == "••••"
+    assert "sk12" not in body["llm_api_key"]
+
+
+async def test_partial_post_keeps_other_fields(client, isolated_config, admin_headers):
+    """只改一个开关的 POST 不得把 base_url/model/key 覆盖回空(部分字段语义)。"""
+    await client.post("/api/admin/llm-config", json=REAL_PAYLOAD, headers=admin_headers)
+    resp = await client.post("/api/admin/llm-config", json={"mock_ai": True},
+                             headers=admin_headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mock_ai"] is True
+    assert body["llm_base_url"] == "https://api.example.com/v1"
+    assert body["llm_model"] == "gpt-4o-mini"
+    assert body["llm_api_key_set"] is True
+    data = json.loads(isolated_config.read_text(encoding="utf-8"))
+    assert data["llm_api_key"] == "sk-1234567890"
+
+
+async def test_clear_api_key_revokes_existing(client, isolated_config, admin_headers):
+    """密钥误配/泄露后必须能通过 API 显式吊销(切回 MOCK 后允许清空)。"""
+    await client.post("/api/admin/llm-config", json=REAL_PAYLOAD, headers=admin_headers)
+    resp = await client.post("/api/admin/llm-config", json={
+        "mock_ai": True, "clear_api_key": True,
+    }, headers=admin_headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["llm_api_key"] == ""
+    assert body["llm_api_key_set"] is False
+    assert settings.llm_api_key == ""
+    data = json.loads(isolated_config.read_text(encoding="utf-8"))
+    assert data["llm_api_key"] == ""

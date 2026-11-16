@@ -145,7 +145,23 @@ async def test_commit_skips_duplicate_ids(client, isolated_lib, admin_headers):
 async def test_validate_rejects_non_xlsx(client, admin_headers):
     r = await upload(client, b"this is not excel", filename="bad.xlsx",
                      headers=admin_headers)
-    assert r.status_code == 400
+    # 非 zip 魔数被上传守卫拦截(415),不再进入 openpyxl 解析
+    assert r.status_code == 415
+
+
+async def test_validate_rejects_wrong_extension(client, admin_headers):
+    content = build_workbook(tech_rows=[make_tech_row()])
+    r = await upload(client, content, filename="bad.txt", headers=admin_headers)
+    assert r.status_code == 415
+
+
+async def test_validate_rejects_oversized_upload(client, admin_headers, monkeypatch):
+    from app.routers import admin as admin_router
+    monkeypatch.setattr(admin_router, "_MAX_UPLOAD_BYTES", 16)
+    content = build_workbook(tech_rows=[make_tech_row()])
+    r = await upload(client, content, headers=admin_headers)
+    assert r.status_code == 413
+    assert "10MB" in r.json()["detail"] or "上限" in r.json()["detail"]
 
 
 async def test_imported_tech_is_recommendable(client, isolated_lib, admin_headers):

@@ -124,7 +124,22 @@ async def test_validate_ppt_skips_llm_in_mock(client, isolated_lib, admin_header
 
 async def test_validate_ppt_rejects_non_pptx(client, isolated_lib, admin_headers):
     r = await upload_ppt(client, b"this is not pptx", admin_headers, filename="bad.pptx")
-    assert r.status_code == 400
+    # 非 zip 魔数被上传守卫拦截(415),不再进入 python-pptx 解析
+    assert r.status_code == 415
+
+
+async def test_validate_ppt_rejects_wrong_extension(client, isolated_lib, admin_headers):
+    content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])
+    r = await upload_ppt(client, content, admin_headers, filename="bad.txt")
+    assert r.status_code == 415
+
+
+async def test_validate_ppt_rejects_oversized(client, isolated_lib, admin_headers, monkeypatch):
+    from app.routers import admin as admin_router
+    monkeypatch.setattr(admin_router, "_MAX_UPLOAD_BYTES", 16)
+    content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])
+    r = await upload_ppt(client, content, admin_headers)
+    assert r.status_code == 413
 
 
 async def test_ppt_revalidate_endpoint(client, isolated_lib, admin_headers):

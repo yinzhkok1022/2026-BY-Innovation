@@ -1,5 +1,6 @@
 """管理后台接口:模板下载、导入校验、导入合并。"""
 
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -20,10 +21,30 @@ from app.importer import (
 from app.metrics import search_count
 from app.ppt_importer import parse_ppt
 
+logger = logging.getLogger("app.admin")
+
 # 全部管理接口默认要求登录;登录/登出/me 在 auth.router,不挂此依赖
 router = APIRouter(dependencies=[Depends(require_admin)])
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+# 上传守卫:xlsx/pptx 本质是 zip 包,先验扩展名与 PK 魔数再限量读入,
+# 避免 zip bomb / 改名伪装 / 超大文件全量进内存
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+_ZIP_MAGIC = b"PK\x03\x04"
+
+
+async def _read_upload(file: UploadFile, ext: str) -> bytes:
+    filename = (file.filename or "").lower()
+    if not filename.endswith(ext):
+        raise HTTPException(status_code=415, detail=f"仅支持上传 {ext} 文件")
+    # 多读 1 字节用于判断超限,不会把超大文件整体读进内存
+    content = await file.read(_MAX_UPLOAD_BYTES + 1)
+    if len(content) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 10MB 上限,请拆分后上传")
+    if not content.startswith(_ZIP_MAGIC):
+        raise HTTPException(status_code=415, detail="文件已损坏或不是有效的 Office 文件")
+    return content
 
 
 class CommitRow(BaseModel):
@@ -39,10 +60,12 @@ class CommitRequest(BaseModel):
 
 
 class LlmConfigPayload(BaseModel):
-    mock_ai: bool = True
-    llm_base_url: str = ""
-    llm_api_key: str = ""  # 空串表示保留已配置值
-    llm_model: str = ""
+    # None = 本次未提供:只更新给出的字段,不再把生效配置静默覆盖回默认
+    mock_ai: bool | None = None
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None  # 空串表示保留已配置值
+    llm_model: str | None = None
+    clear_api_key: bool = False  # 显式吊销已配置密钥(误配/泄露时使用)
 
 
 class PptCardPayload(BaseModel):
@@ -72,10 +95,11 @@ def download_template():
 
 @router.post("/api/admin/import/validate")
 async def import_validate(file: UploadFile = File(...)):
-    content = await file.read()
+    content = await _read_upload(file, ".xlsx")
     try:
         parsed = parse_workbook(content)
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合模板"返回
+        logger.warning("Excel 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="文件解析失败,请使用下载的标准模板上传") from exc
     if not any(parsed.values()):
         raise HTTPException(status_code=400, detail="未识别到标准模板的表头,请下载模板并按原表名填写后再上传")
@@ -85,20 +109,26 @@ async def import_validate(file: UploadFile = File(...)):
 @router.post("/api/admin/import/ppt/validate")
 async def import_ppt_validate(file: UploadFile = File(...)):
     """PPT(每文件一项技术)→ 抽取字段 → 复用合并库校验,供管理员人工修正。"""
-    content = await file.read()
+    content = await _read_upload(file, ".pptx")
     try:
         fields = await parse_ppt(content)
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合"返回
+        logger.warning("PPT 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 文件") from exc
-    row = validate_rows(load_library(), {"tech": [fields]})["rows"][0]
+    row = _first_row(validate_rows(load_library(), {"tech": [fields]}))
     return {"fields": fields, "row": row}
 
 
 @router.post("/api/admin/import/ppt/revalidate")
 def import_ppt_revalidate(body: PptCardPayload):
     """管理员编辑后的卡片提交前重新校验,防止失效展台引用等错误行入库。"""
-    row = validate_rows(load_library(), {"tech": [body.fields]})["rows"][0]
+    row = _first_row(validate_rows(load_library(), {"tech": [body.fields]}))
     return {"row": row}
+
+
+def _first_row(report: dict) -> dict | None:
+    rows = report.get("rows") or []
+    return rows[0] if rows else None
 
 
 @router.post("/api/admin/import/commit")

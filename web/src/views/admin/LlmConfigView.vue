@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { fetchLlmConfig, saveLlmConfig } from '../../api/admin'
 
 const form = reactive({
@@ -13,6 +13,7 @@ const keySet = ref(false)
 const maskedKey = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const clearing = ref(false)
 
 async function load() {
   loading.value = true
@@ -43,6 +44,30 @@ async function onSave() {
     ElMessage.error(err.message || '保存失败')
   } finally {
     saving.value = false
+  }
+}
+
+async function onClearKey() {
+  try {
+    await ElMessageBox.confirm(
+      '清除后已保存的 API Key 将被吊销,真实调用模式需重新配置密钥。确定清除?',
+      '清除密钥',
+      { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return /* 用户取消 */
+  }
+  clearing.value = true
+  try {
+    const cfg = await saveLlmConfig({ mock_ai: form.mock_ai, clear_api_key: true })
+    keySet.value = cfg.llm_api_key_set
+    maskedKey.value = cfg.llm_api_key
+    form.llm_api_key = ''
+    ElMessage.success('已清除 API Key')
+  } catch (err) {
+    ElMessage.error(err.message || '清除失败')
+  } finally {
+    clearing.value = false
   }
 }
 
@@ -83,6 +108,16 @@ onMounted(load)
             show-password
             :placeholder="keySet ? `已配置(${maskedKey}),留空表示保留` : '尚未配置'"
           />
+          <el-button
+            v-if="keySet"
+            link
+            type="danger"
+            :loading="clearing"
+            class="llm-config-page__clear"
+            @click="onClearKey"
+          >
+            清除已保存密钥
+          </el-button>
         </el-form-item>
         <el-form-item label="模型名称">
           <el-input v-model="form.llm_model" placeholder="如 gpt-4o-mini" />
@@ -125,5 +160,9 @@ onMounted(load)
   margin-left: 10px;
   font-size: 12px;
   color: #7a85a8;
+}
+
+.llm-config-page__clear {
+  margin-left: 10px;
 }
 </style>
