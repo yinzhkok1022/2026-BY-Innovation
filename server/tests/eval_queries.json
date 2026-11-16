@@ -10,5 +10,8 @@
   { "query": "仓库物料搬运想无人化,夜班人手不足", "expected_tech_ids": ["T017"] },
   { "query": "内部服务台咨询量太大,想用数字员工", "expected_tech_ids": ["T019"] },
   { "query": "排产全靠老师傅经验,想智能排产自动排", "expected_tech_ids": ["T004"] },
-  { "query": "会议纪要整理太费时间,想自动生成", "expected_tech_ids": ["T020"] }
+  { "query": "会议纪要整理太费时间,想自动生成", "expected_tech_ids": ["T020"] },
+  { "query": "公司班车路线怎么查", "expect_empty": true },
+  { "query": "食堂今天有什么菜", "expect_empty": true },
+  { "query": "附近哪家健身房比较好", "expect_empty": true }
 ]

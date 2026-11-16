@@ -33,8 +33,18 @@ async def test_me_returns_username(client, admin_headers):
 
 
 async def test_logout_invalidates_token(client, admin_headers):
-    await client.post("/api/admin/logout", headers=admin_headers)
+    resp = await client.post("/api/admin/logout", headers=admin_headers)
+    assert resp.status_code == 200
     resp = await client.get("/api/admin/me", headers=admin_headers)
+    assert resp.status_code == 401
+
+
+async def test_logout_requires_valid_token(client):
+    """登出与其余管理接口一致:无效 token 一律 401,不再幂等放行。"""
+    resp = await client.post("/api/admin/logout",
+                             headers={"Authorization": "Bearer not-a-token"})
+    assert resp.status_code == 401
+    resp = await client.post("/api/admin/logout")
     assert resp.status_code == 401
 
 

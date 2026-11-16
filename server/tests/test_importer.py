@@ -8,14 +8,7 @@ import openpyxl
 import pytest
 
 from app.data_store import get_tech, load_library
-
-HEADERS = {
-    "tech": ["技术编号", "技术名称", "所属部门", "技术领域", "技术简介", "核心技术",
-             "解决的问题", "应用场景", "技术优势", "落地案例", "展台编号"],
-    "booth": ["展台编号", "展台名称", "所属部门", "展区名称", "展台位置", "展台简介"],
-    "expert": ["专家编号", "专家姓名", "所属部门", "职务", "联系方式", "专业方向",
-               "关联展台编号", "交流时间"],
-}
+from app.importer import HEADERS
 
 
 @pytest.fixture

@@ -100,7 +100,9 @@ def admin_login(body: LoginRequest, request: Request):
 
 @router.post("/api/admin/logout")
 def admin_logout(request: Request):
-    # 幂等:格式合法但不存在的 token,登出同样返回成功;缺 Authorization 头仍按 401
+    # 与其余管理接口一致:必须持有有效 token 才执行登出;
+    # token 过期/无效时按 401 处理,客户端清本地态即可
+    require_admin(request)
     _TOKENS.pop(_bearer_token(request), None)
     return {"ok": True}
 

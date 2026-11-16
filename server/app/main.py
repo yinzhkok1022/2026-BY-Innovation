@@ -1,4 +1,6 @@
 import logging
+import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -15,6 +17,10 @@ from app.recommend import recommend
 from app.routers import admin, chat, library, tech
 from app.schemas import RecommendRequest, RecommendResponse
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 logger = logging.getLogger("app")
 
 
@@ -56,6 +62,33 @@ async def llm_error_handler(request: Request, exc: LLMError):
 @app.exception_handler(httpx.HTTPError)
 async def http_error_handler(request: Request, exc: httpx.HTTPError):
     return JSONResponse(status_code=502, content={"detail": "AI 服务暂时不可用,请稍后重试"})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """兜底 500:记录完整堆栈,对外只给统一的 JSON 错误体(不泄露内部细节)。"""
+    logger.exception("未处理异常 %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "服务器内部错误,请稍后重试"})
+
+
+@app.middleware("http")
+async def access_log(request: Request, call_next):
+    """API 访问日志:请求 ID + 方法路径 + 状态码 + 耗时,便于现场排障。"""
+    if not request.url.path.startswith("/api"):
+        return await call_next(request)
+    request_id = uuid.uuid4().hex[:8]
+    start = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    line = "request_id=%s %s %s -> %s %.1fms"
+    if response.status_code >= 500:
+        logger.error(line, request_id, request.method, request.url.path,
+                     response.status_code, elapsed_ms)
+    else:
+        logger.info(line, request_id, request.method, request.url.path,
+                    response.status_code, elapsed_ms)
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 
 @app.post("/api/recommend", response_model=RecommendResponse)
