@@ -7,6 +7,7 @@
 import json
 import os
 import threading
+import uuid
 from collections import Counter
 from pathlib import Path
 
@@ -38,27 +39,29 @@ def save_library(lib: dict) -> None:
     """原子写:先全部序列化(失败则零写入),再临时文件 + os.replace 逐个替换。
 
     单文件替换是原子的,任一环节失败都不会留下被截断的半截 JSON;
-    finally 负责清理残留的临时文件。
+    临时文件名带调用方标识(进程+线程):并发保存互不干扰,finally 清理
+    也不会误删其他调用在途的临时文件(锁外清理曾是并发 500 根因)。
     """
     data_dir = _data_dir()
     payloads = {
         name: json.dumps(lib[name], ensure_ascii=False, indent=2) + "\n"
         for name in _LIB_FILES
     }
-    tmp_files: list[Path] = []
+    call_id = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    tmp_files: dict[str, Path] = {}
     try:
         with _IO_LOCK:
             for name, text in payloads.items():
-                tmp = data_dir / f"{name}.json.tmp"
+                tmp = data_dir / f"{name}.json.{call_id}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
                     f.write(text)
                     f.flush()
                     os.fsync(f.fileno())
-                tmp_files.append(tmp)
-            for tmp in tmp_files:
-                os.replace(tmp, tmp.with_suffix(""))
+                tmp_files[name] = tmp
+            for name, tmp in tmp_files.items():
+                os.replace(tmp, data_dir / f"{name}.json")
     finally:
-        for tmp in tmp_files:
+        for tmp in tmp_files.values():
             tmp.unlink(missing_ok=True)
 
 
