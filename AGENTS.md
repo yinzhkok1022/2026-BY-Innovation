@@ -14,13 +14,15 @@
 ```bash
 # 后端(server/ 下,venv 已建好)
 .venv/Scripts/uvicorn app.main:app --port 8000     # Linux/macOS 用 .venv/bin/
-.venv/Scripts/python -m pytest tests/ -v           # 94 项测试,pytest-asyncio auto 模式
+.venv/Scripts/python -m pytest tests/ -v           # 105 项测试,pytest-asyncio auto 模式
 .venv/Scripts/python scripts/run_eval.py           # 推荐评测,MOCK 模式预期 hit@3=100%
+.venv/Scripts/python scripts/hash_password.py      # 生成 ADMIN_PASSWORD_HASH(管理口令哈希)
 
 # 前端(web/ 下)
 npm run dev        # 5173,/api 已代理到 8000
-npm test           # vitest run(收藏 store)
+npm test           # vitest run(收藏 store / 鉴权 store / 配色工具)
 npm run build      # 产物 web/dist/,后端检测到即自动托管(SPA 回退)
+npm run e2e        # Playwright(36 项;专用隔离后端,勿在 8000 被开发后端占用时跑)
 ```
 
 无 lint/typecheck 配置(Ruff/ESLint 均未接入);改动正确性靠 pytest + vitest 验证。
