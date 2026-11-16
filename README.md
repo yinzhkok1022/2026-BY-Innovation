@@ -21,9 +21,12 @@ data/      模拟成果库 JSON(20 条技术 / 10 个展台 / 12 位专家 / 部
 ```bash
 cd server
 python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt   # Linux/macOS: .venv/bin/pip
+.venv/Scripts/pip install -r requirements-dev.txt -c constraints.txt   # Linux/macOS: .venv/bin/pip
 .venv/Scripts/uvicorn app.main:app --port 8000  # Linux/macOS: .venv/bin/uvicorn
 ```
+
+- 生产部署只装运行时依赖:`pip install -r requirements.txt -c constraints.txt`(pytest 等测试依赖在 `requirements-dev.txt`)。
+- `constraints.txt` 锁定全部传递依赖的精确版本,保证干净环境可复现。
 
 健康检查:<http://127.0.0.1:8000/api/health>
 
@@ -66,9 +69,9 @@ MOCK 模式用于验证推荐管道确定性(预期 100%);真实 LLM 模式用�
 ## 测试
 
 ```bash
-cd server && .venv/Scripts/python -m pytest tests/ -v   # 后端 35 项测试
+cd server && .venv/Scripts/python -m pytest tests/ -v   # 后端 94 项测试
 cd web && npm test                                      # 前端收藏 store(vitest)
-cd web && npm run e2e                                   # 浏览器端到端看护测试(Playwright,33 项)
+cd web && npm run e2e                                   # 浏览器端到端看护测试(Playwright,36 项)
 cd web && npm run e2e:headed                            # 有头模式观察执行过程
 cd web && npm run e2e:report                            # 打开 HTML 报告
 ```
@@ -86,17 +89,31 @@ cd web && npm run e2e:report                            # 打开 HTML 报告
 | `all-tech.spec.ts` | 部门/领域筛选、标签 AND 多选、清空筛选、无结果空态、行跳转 |
 | `favorites.spec.ts` | 收藏闭环:空态 → 收集 → 取消 → 持久化 |
 | `admin-import.spec.ts` | 管理后台统计卡、模板下载、非法文件拦截、错误行与提交禁用、有效导入三步闭环(校验→提交→前台可搜) |
+| `admin-llm.spec.ts` | 登录门禁(未登录跳转)、大模型配置页掩码回显与保存闭环 |
 
 - 未启动前后端时会自动拉起(见 `playwright.config.ts` 的 `webServer`),已启动则复用。
 - 导入用例写隔离数据目录:globalSetup 先把种子 `data/` 复制到 `server/.e2e-data/`,后端以 `INNOVATION_DATA_DIR` 指向它启动,仓库种子数据不会被改动;用例前备份、用例后还原隔离目录,可重复执行。
 - CI 无 Chrome 时,把配置中的 `channel: 'chrome'` 改为 `'chromium'` 并执行 `npx playwright install chromium`。
 
+## 构建与部署
+
+单机生产部署 = 前端构建 + 后端静态托管,一个 uvicorn 进程即可跑通:
+
+```bash
+cd web && npm ci && npm run build     # 产物输出到 web/dist/
+cd server && .venv/Scripts/uvicorn app.main:app --port 8000 --workers 1
+```
+
+- 后端检测到 `web/dist/` 存在时自动托管:非 `/api` 路径命中文件则返回文件,否则回退 `index.html`(深层路由如 `/tech/T001` 直开/刷新不 404)。
+- 健康检查探活:`GET /api/health`。
+- 多 worker 注意:token 为进程内存态,`--workers N` 会导致管理后台门禁随机 401,当前以单 worker 部署为准(原型阶段约定)。
+
 ## 模拟数据说明
 
 `data/` 下四个 JSON 文件由后端启动加载,管理后台 Excel 导入合并后写回:
 
-- `techs.json`:20 条技术成果,T001–T003 与示意图逐字一致
-- `booths.json`:10 个展台(含展台地图 SVG 坐标 x/y/w/h)
+- `techs.json`:20 条技术成果,T001–T003 的名称/标签/展台号/部门与示意图一致(简介文案以 `data/techs.json` 为准)
+- `booths.json`:10 个展台(含展台地图 SVG 坐标 x/y/w/h;导入的新展台按底部占位行自动排布,分批导入不重叠)
 - `experts.json`:12 位驻场专家
 - `departments.json`:部门字典(导入新部门会自动收录)
 

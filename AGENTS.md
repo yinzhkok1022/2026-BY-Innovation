@@ -14,13 +14,13 @@
 ```bash
 # 后端(server/ 下,venv 已建好)
 .venv/Scripts/uvicorn app.main:app --port 8000     # Linux/macOS 用 .venv/bin/
-.venv/Scripts/python -m pytest tests/ -v           # 31 项测试,pytest-asyncio auto 模式
+.venv/Scripts/python -m pytest tests/ -v           # 94 项测试,pytest-asyncio auto 模式
 .venv/Scripts/python scripts/run_eval.py           # 推荐评测,MOCK 模式预期 hit@3=100%
 
 # 前端(web/ 下)
 npm run dev        # 5173,/api 已代理到 8000
 npm test           # vitest run(收藏 store)
-npm run build
+npm run build      # 产物 web/dist/,后端检测到即自动托管(SPA 回退)
 ```
 
 无 lint/typecheck 配置(Ruff/ESLint 均未接入);改动正确性靠 pytest + vitest 验证。
@@ -36,7 +36,7 @@ npm run build
 
 - 前端 fetch 全部走相对路径 `/api/...`(`web/src/api/`),开发期靠 vite proxy 到 8000,不要写绝对 localhost URL。
 - 后端路由前缀统一 `/api`;响应字段名与 `data/` JSON 字段保持一致(importer `FIELD_MAP` 是字段权威来源)。
-- 首页视觉按 `docs/AI技术展用户端界面示意图.png` 还原;`techs.json` T001–T003 与示意图逐字一致,不要改动其文案。
+- 首页视觉按 `docs/AI技术展用户端界面示意图.png` 还原;`techs.json` T001–T003 的名称/标签/展台号/部门与示意图一致(简介文案以 `data/techs.json` 为准),不要改动其文案。
 
 ## 必读文档
 

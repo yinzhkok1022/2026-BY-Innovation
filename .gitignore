@@ -3,12 +3,20 @@ dist/
 .venv/
 __pycache__/
 .env
+.env.*
+!.env.example
 server/.env
+server/.env.*
+!server/.env.example
 server/.llm-config.json
+*.llm-config.json.tmp
 .superpowers/
 .zcode/
 *.egg-info/
 .pytest_cache/
+
+# 日志(全部本地运行日志,不入库)
+*.log
 
 # E2E 看护测试产物
 web/test-results/
@@ -16,8 +24,6 @@ web/playwright-report/
 
 # 开发运行产物
 web/.vite/
-server/uvicorn.log
-vite-dev.log
 
 # E2E 隔离数据目录(globalSetup 从种子 data/ 播种)
 server/.e2e-data/

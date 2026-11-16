@@ -86,10 +86,16 @@ def admin_stats():
 
 @router.get("/api/admin/template")
 def download_template():
+    # filename 为 ASCII 兜底,filename* 按 RFC 5987 发中文名,与前端 link.download 保持一致
     return Response(
         content=generate_template(),
         media_type=XLSX_MEDIA_TYPE,
-        headers={"Content-Disposition": "attachment; filename=innovation-template.xlsx"},
+        headers={
+            "Content-Disposition": (
+                "attachment; filename=innovation-template.xlsx; "
+                "filename*=UTF-8''%E6%8A%80%E6%9C%AF%E6%88%90%E6%9E%9C%E5%AF%BC%E5%85%A5%E6%A8%A1%E6%9D%BF.xlsx"
+            ),
+        },
     )
 
 

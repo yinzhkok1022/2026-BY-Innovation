@@ -1,0 +1,4 @@
+# 测试依赖(pytest 不进生产安装)
+-r requirements.txt
+pytest~=9.2.0
+pytest-asyncio~=1.5.0

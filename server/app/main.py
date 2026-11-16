@@ -1,10 +1,11 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app import auth, llm, runtime_config
 from app.config import settings
@@ -65,3 +66,17 @@ async def api_recommend(body: RecommendRequest):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+# ---- 生产部署:前端构建产物(web/dist)由后端直接托管 ----
+# 单进程即可跑通"静态页面 + API";开发期走 vite dev server,不依赖此挂载。
+_STATIC_DIR = Path(__file__).parents[2] / "web" / "dist"
+
+if _STATIC_DIR.is_dir():
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_fallback(full_path: str):
+        """非 API 路径:命中真实文件则返回文件,否则回退 index.html(SPA 深层路由直开/刷新)。"""
+        candidate = (_STATIC_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and _STATIC_DIR.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(_STATIC_DIR / "index.html")
