@@ -107,6 +107,30 @@ async def test_validate_warns_unknown_department(client, admin_headers):
     assert body["rows"][0]["data"]  # warning 行仍返回 data
 
 
+async def test_validate_error_row_id_does_not_block_valid_row(client, admin_headers):
+    """error 行的编号不占用重复集合:后续同编号的合法行不得被误判重复。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T500", 技术名称=None),  # 行1 缺名称 → error
+        make_tech_row(技术编号="T500"),                 # 行2 合法,应放行
+    ])
+    body = (await upload(client, content, headers=admin_headers)).json()
+    statuses = [row["status"] for row in body["rows"]]
+    assert statuses == ["error", "ok"]
+
+
+async def test_validate_tech_referencing_broken_booth_is_error(client, admin_headers):
+    """技术行引用批次内"自身校验失败"的展台时,技术行必须报错(该展台不会入库)。"""
+    content = build_workbook(
+        tech_rows=[make_tech_row(技术编号="T500", 展台编号="Z10")],
+        booth_rows=[["Z10", None, "智能制造部", "AI技术区", "一层东侧", "简介"]],  # 名称缺失
+    )
+    body = (await upload(client, content, headers=admin_headers)).json()
+    by_sheet = {row["sheet"]: row for row in body["rows"]}
+    assert by_sheet["booth"]["status"] == "error"
+    assert by_sheet["tech"]["status"] == "error"
+    assert any("Z10" in e for e in by_sheet["tech"]["errors"])
+
+
 async def test_validate_flags_existing_library_id(client, admin_headers):
     content = build_workbook(tech_rows=[make_tech_row(技术编号="T001")])
     body = (await upload(client, content, headers=admin_headers)).json()
@@ -283,3 +307,62 @@ async def test_commit_rejects_over_500_rows(client, admin_headers):
     r = await client.post("/api/admin/import/commit", json={"rows": rows},
                           headers=admin_headers)
     assert r.status_code == 422
+
+
+# ---- 占位坐标与批次校验语义(P2-16/P2-17) ----
+
+
+def make_booth_data(**overrides):
+    data = {
+        "id": "Z10", "name": "测试新展台", "department": "智能制造部",
+        "zone": "AI技术区", "location": "一层东北角", "intro": "测试展台简介",
+    }
+    data.update(overrides)
+    return data
+
+
+def _rects_overlap(a, b) -> bool:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    return ax1 < bx2 and bx1 < ax2 and ay1 < by2 and by1 < ay2
+
+
+async def test_commit_placeholder_no_overlap_across_batches(client, isolated_lib, admin_headers):
+    """分两批各导入一个展台:占位坐标不得叠在同一位置(旧实现两批都放 (4,50))。"""
+    for booth_id in ("Z10", "Z11"):
+        r = await client.post("/api/admin/import/commit", json=commit_payload([
+            {"sheet": "booth", "data": make_booth_data(id=booth_id)},
+        ]), headers=admin_headers)
+        assert r.status_code == 200, r.text
+    lib = load_library()
+    placed = [b for b in lib["booths"] if b["id"] in ("Z10", "Z11")]
+    assert len(placed) == 2
+    first, second = placed
+    assert (first["x"], first["y"]) != (second["x"], second["y"])
+    assert not _rects_overlap(
+        (first["x"], first["y"], first["x"] + first["w"], first["y"] + first["h"]),
+        (second["x"], second["y"], second["x"] + second["w"], second["y"] + second["h"]),
+    )
+
+
+async def test_commit_placeholder_rects_never_overlap(client, isolated_lib, admin_headers):
+    """单批导入 8 个展台(超过一行 7 格):任意两个占位矩形不得相交,也不得与种子展台相交。"""
+    rows = [{"sheet": "booth", "data": make_booth_data(id=f"Z{i:02d}")}
+            for i in range(1, 9)]
+    r = await client.post("/api/admin/import/commit", json=commit_payload(rows),
+                          headers=admin_headers)
+    assert r.status_code == 200, r.text
+    lib = load_library()
+    placed = [b for b in lib["booths"] if b["id"].startswith("Z")]
+    assert len(placed) == 8
+    new_rects = [(b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]) for b in placed]
+    for i in range(len(new_rects)):
+        for j in range(i + 1, len(new_rects)):
+            assert not _rects_overlap(new_rects[i], new_rects[j]), f"占位格 {i} 与 {j} 重叠"
+    seed_rects = [
+        (b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"])
+        for b in lib["booths"] if not b["id"].startswith("Z")
+    ]
+    for seed in seed_rects:
+        for new in new_rects:
+            assert not _rects_overlap(seed, new)

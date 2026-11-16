@@ -105,13 +105,24 @@ def _library_ids(lib: dict) -> dict:
 
 
 def validate_rows(lib: dict, parsed: dict) -> dict:
-    """合并库 = 库内已有 + 本次已解析行:
-    重复检查按"库内 + 本行之前已解析"递增判定;展台引用允许指向本批次中任意位置解析的新展台。
+    """合并库 = 库内已有 + 本次已解析行。
+
+    重复检查按"库内 + 本行之前已解析"递增判定,但 error 行的 id 不占用
+    重复集合(必填缺失等错误行的编号不应挡住后续合法同编号行);
+    展台引用只允许指向库内或本批次中"自身校验能通过"的新展台
+    (校验失败的展台行不会入库,提前暴露悬空引用,而不是等 commit 拦截)。
     """
     library_ids = _library_ids(lib)
     departments = set(lib["departments"])
-    # 本批次解析出的全部展台 id(与行顺序无关)
-    batch_booth_ids = {data["id"] for data in parsed.get("booth", []) if data.get("id")}
+    # 本批次中能入库的展台 id(必填齐全、不与库重复;同 id 多行取第一个)
+    batch_booth_ids = set()
+    for data in parsed.get("booth", []):
+        booth_id = data.get("id") or ""
+        if not booth_id or booth_id in library_ids["booth"] or booth_id in batch_booth_ids:
+            continue
+        if any(not data.get(field) for field in REQUIRED["booth"]):
+            continue
+        batch_booth_ids.add(booth_id)
     # 重复检查用的递增合并集合
     merged = {
         "tech": set(library_ids["tech"]),
@@ -150,10 +161,11 @@ def validate_rows(lib: dict, parsed: dict) -> dict:
             if department and department not in departments:
                 warnings.append(f"部门「{department}」不在部门字典中,导入后将新增该部门")
 
-            if record_id:
+            status = "error" if errors else ("warning" if warnings else "ok")
+            # 只有能入库的行才占用编号,error 行的 id 不挡后续合法行
+            if record_id and status != "error":
                 merged[sheet].add(record_id)
 
-            status = "error" if errors else ("warning" if warnings else "ok")
             summary[status] += 1
             rows.append({
                 "row_id": row_id,
@@ -224,6 +236,36 @@ def _normalize_row(sheet: str, data: dict) -> dict:
     return data
 
 
+_PLACEHOLDER_ROW_Y = 50  # 占位区从种子展台(y+h ≤ 46)下方起
+
+
+def _placeholder_rect(index: int) -> dict:
+    """底部占位区第 index 格的坐标:每行 7 格,放满换行下移。
+
+    行内间隔 14 > 宽 12、行距 10 > 高 8,任意 index 的格子互不重叠;
+    起始行 y=50,与种子展台也不重叠。
+    """
+    return {
+        "x": 4 + (index % 7) * 14,
+        "y": _PLACEHOLDER_ROW_Y + (index // 7) * 10,
+        "w": 12,
+        "h": 8,
+    }
+
+
+def _placed_placeholder_count(lib: dict) -> int:
+    """库内已落在底部占位区的展台数,作为新占位格的起始索引。
+
+    以此为基数后,分多批导入时索引持续后移,占位格不会叠在同一位置。
+    """
+    count = 0
+    for booth in lib["booths"]:
+        y = booth.get("y")
+        if isinstance(y, (int, float)) and y >= _PLACEHOLDER_ROW_Y:
+            count += 1
+    return count
+
+
 def commit_rows(lib: dict, rows: list[dict]) -> dict:
     """合并非 error 行;每行 id 提交前再查一次合并库,重复计入 skipped(防双击)。"""
     lib_key = {"tech": "techs", "booth": "booths", "expert": "experts"}
@@ -234,7 +276,9 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
     }
     added = {"techs": 0, "booths": 0, "experts": 0, "departments": []}
     skipped = 0
-    new_booth_count = 0
+    # 占位格索引以"库内已占用的占位格 + 本批次已放置数"递增,
+    # 分多批导入时索引持续后移,占位格不会叠在同一位置
+    placed = _placed_placeholder_count(lib)
 
     for row in rows:
         sheet = row["sheet"]
@@ -246,11 +290,8 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
 
         if sheet == "booth":
             # 导入模板没有坐标列:新展台按顺序放到示意图底部占位行
-            data.setdefault("x", 4 + (new_booth_count % 7) * 14)
-            data.setdefault("y", 50)
-            data.setdefault("w", 12)
-            data.setdefault("h", 8)
-            new_booth_count += 1
+            data.update(_placeholder_rect(placed))
+            placed += 1
         data = _normalize_row(sheet, data)
 
         lib[lib_key[sheet]].append(data)
