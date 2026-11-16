@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { ADMIN_TOKEN_KEY } from '../stores/auth'
+import { useAuth } from '../stores/auth'
 
 // 视图全部懒加载:首包只含首页,管理端与二级页面按需分包
 const HomeView = () => import('../views/HomeView.vue')
@@ -34,16 +34,13 @@ const router = createRouter({
   ],
 })
 
-// 管理后台门禁:未登录一律跳登录页并携带回跳地址
-router.beforeEach((to) => {
+// 管理后台门禁:探测 Cookie 会话有效性(会话凭据 JS 不可见,无法本地判断),
+// 无效则跳登录页并携带回跳地址
+router.beforeEach(async (to) => {
   if (!to.path.startsWith('/admin')) return true
-  let token = ''
-  try {
-    token = localStorage.getItem(ADMIN_TOKEN_KEY) || ''
-  } catch {
-    token = ''
-  }
-  if (!token) {
+  const auth = useAuth()
+  await auth.ensureSessionChecked()
+  if (!auth.isAuthenticated) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
   return true

@@ -111,14 +111,13 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     // 提交导入
     await page.getByRole('button', { name: '确认导入' }).click()
     await expect(page.locator('.el-message')).toContainText('知识库已更新,前台即可搜索到新成果')
-    // 后台统计更新(接口需登录,复用页面已持有的 token)
-    const pageToken = await page.evaluate(() =>
-      localStorage.getItem('innovation-admin-token'))
-    const resp = await page.request.get(`${API_BASE}/api/admin/stats`, {
-      headers: { Authorization: `Bearer ${pageToken}` },
+    // 后台统计更新(页面内 fetch 自动携带 HttpOnly 会话 Cookie,GET 免 CSRF)
+    const stats = await page.evaluate(async () => {
+      const resp = await fetch('/api/admin/stats')
+      return { ok: resp.ok, body: await resp.json() }
     })
-    const stats = await resp.json()
-    expect(stats).toMatchObject({ tech_count: 21, booth_count: 11, expert_count: 13, department_count: 7 })
+    expect(stats.ok).toBeTruthy()
+    expect(stats.body).toMatchObject({ tech_count: 21, booth_count: 11, expert_count: 13, department_count: 7 })
     // 种子数据必须保持原样:导入只允许写后端的隔离数据目录(INNOVATION_DATA_DIR),不许碰仓库 data/
     const seedTechs = JSON.parse(readFileSync(resolve(SEED_DATA_DIR, 'techs.json'), 'utf-8'))
     expect(seedTechs.some((t) => t.id === 'T021')).toBe(false)

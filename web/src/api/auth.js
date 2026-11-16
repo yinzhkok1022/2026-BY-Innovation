@@ -1,4 +1,4 @@
-import { request } from './client'
+import { csrfToken, request } from './client'
 
 export function adminLogin(payload) {
   return request('/admin/login', {
@@ -8,9 +8,15 @@ export function adminLogin(payload) {
   })
 }
 
-export function adminLogout(token) {
+export function adminLogout() {
+  // 会话凭据在 HttpOnly Cookie 中自动携带;写请求按双提交约定回传 CSRF 头
   return request('/admin/logout', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { 'X-CSRF-Token': csrfToken() },
   })
+}
+
+/** 探测当前会话是否有效(刷新后恢复登录态用) */
+export function adminMe() {
+  return request('/admin/me')
 }

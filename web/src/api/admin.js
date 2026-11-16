@@ -1,24 +1,10 @@
 import router from '../router'
-import { ADMIN_TOKEN_KEY } from '../stores/auth'
-import { request, requestBlob } from './client'
-
-function authHeaders() {
-  let token = ''
-  try {
-    token = localStorage.getItem(ADMIN_TOKEN_KEY) || ''
-  } catch {
-    /* 存储不可用时按未登录处理 */
-  }
-  return token ? { Authorization: `Bearer ${token}` } : {}
-}
+import { useAuth } from '../stores/auth'
+import { csrfToken, request, requestBlob } from './client'
 
 function onUnauthorized() {
-  try {
-    localStorage.removeItem(ADMIN_TOKEN_KEY)
-  } catch {
-    /* 忽略存储异常 */
-  }
-  // SPA 内软跳登录页并携带回跳地址,不整页刷新
+  // 会话过期:重置本地登录态,SPA 内软跳登录页并携带回跳地址,不整页刷新
+  useAuth().markLoggedOut()
   if (router.currentRoute.value.path !== '/login') {
     router.push({
       path: '/login',
@@ -27,12 +13,13 @@ function onUnauthorized() {
   }
 }
 
-// 管理端统一入口:自动带 token、401 时清 token 并软跳登录
+// 管理端统一入口:CSRF 双提交头随请求携带(会话 Cookie 由浏览器自动附带),
+// 401 时重置登录态并软跳登录
 function adminRequest(path, options = {}) {
   return request(path, {
     unauthorized: onUnauthorized,
     ...options,
-    headers: { ...authHeaders(), ...(options.headers || {}) },
+    headers: { 'X-CSRF-Token': csrfToken(), ...(options.headers || {}) },
   })
 }
 
@@ -41,7 +28,7 @@ export function fetchStats() {
 }
 
 export function downloadTemplate() {
-  return requestBlob('/admin/template', { headers: authHeaders(), unauthorized: onUnauthorized })
+  return requestBlob('/admin/template', { unauthorized: onUnauthorized })
 }
 
 async function uploadForm(path, file) {

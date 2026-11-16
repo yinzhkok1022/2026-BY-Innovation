@@ -17,6 +17,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 读登录时服务端下发的 CSRF Cookie(非 HttpOnly),写请求以 X-CSRF-Token
+ * 头回传做双提交校验;会话本体在 HttpOnly Cookie 中,JS 不可见。
+ */
+export function csrfToken() {
+  if (typeof document === 'undefined') return ''
+  const match = document.cookie.match(/(?:^|;\s*)admin_csrf=([^;]+)/)
+  return match ? decodeURIComponent(match[1]) : ''
+}
+
 async function parseBody(resp) {
   const text = await resp.text().catch(() => '')
   if (!text) return null

@@ -3,6 +3,14 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const serverDir = resolve(here, '../server')
+
+// 跨平台启动专用 e2e 后端:venv 的 python -m uvicorn(Windows/POSIX 各取对应路径)
+const venvPython = process.platform === 'win32'
+  ? resolve(serverDir, '.venv/Scripts/python.exe')
+  : resolve(serverDir, '.venv/bin/python')
+const backendCommand =
+  `cd "${serverDir}" && "${venvPython}" -m uvicorn app.main:app --port 8000`
 
 /**
  * 端到端看护测试配置。
@@ -25,14 +33,16 @@ export default defineConfig({
   outputDir: './test-results',
   use: {
     baseURL: 'http://localhost:5173',
-    channel: 'chrome',
+    // 默认走本机 Chrome(免下载);CI 或无 Chrome 环境可设 E2E_BROWSER_CHANNEL=chromium,
+    // 并先执行 npx playwright install --with-deps chromium
+    channel: (process.env.E2E_BROWSER_CHANNEL as never) || 'chrome',
     headless: true,
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
   webServer: [
     {
-      command: 'cd ../server && .venv\\Scripts\\uvicorn.exe app.main:app --port 8000',
+      command: backendCommand,
       url: 'http://127.0.0.1:8000/api/health',
       // 后端绝不复用已在运行的开发服务:开发服务没有隔离 env,
       // 复用会让导入用例写穿到仓库种子 data/(Windows 下 uvicorn.exe

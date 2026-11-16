@@ -28,10 +28,11 @@ logger = logging.getLogger("app")
 async def lifespan(app: FastAPI):
     runtime_config.apply_runtime_on_startup()
     runtime_config.validate_effective_llm()
-    if settings.admin_password == "admin123":
+    if not settings.admin_password_hash and settings.admin_password == "admin123":
         logger.warning(
             "管理后台正在使用默认口令 admin/admin123,仅限本机演示;"
-            "对外部署前请在 server/.env 配置强口令"
+            "对外部署前请在 server/.env 配置强口令,或用 "
+            "python scripts/hash_password.py 生成 ADMIN_PASSWORD_HASH 哈希存储"
         )
     yield
     await llm.aclose_client()
@@ -44,7 +45,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_methods=["GET", "POST"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
 )
 
 app.include_router(auth.router)
