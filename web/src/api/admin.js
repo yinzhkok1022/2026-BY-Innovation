@@ -1,3 +1,4 @@
+import router from '../router'
 import { ADMIN_TOKEN_KEY } from '../stores/auth'
 
 function authHeaders() {
@@ -17,8 +18,12 @@ function handleUnauthorized(resp) {
   } catch {
     /* 忽略存储异常 */
   }
-  if (window.location.pathname !== '/login') {
-    window.location.href = '/login'
+  // SPA 内软跳登录页并携带回跳地址,不整页刷新
+  if (router.currentRoute.value.path !== '/login') {
+    router.push({
+      path: '/login',
+      query: { redirect: window.location.pathname + window.location.search },
+    })
   }
   return true
 }

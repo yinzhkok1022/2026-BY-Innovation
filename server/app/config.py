@@ -14,5 +14,8 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "admin123"
 
+    # 跨域白名单(逗号分隔);仅前端开发源默认放行,生产按部署域配置
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
 
 settings = Settings()

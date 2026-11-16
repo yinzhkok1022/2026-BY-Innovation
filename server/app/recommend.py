@@ -7,9 +7,11 @@
 
 import json
 
+import httpx
+
 from app.config import settings
 from app.data_store import get_booth
-from app.llm import complete_json
+from app.llm import LLMError, complete_json
 from app.metrics import bump_search
 
 _NO_MATCH_MESSAGE = "未找到与该需求匹配的技术成果,可以换个说法描述,或点击热门标签浏览已有成果。"
@@ -76,6 +78,10 @@ def _user_prompt(query: str, candidates: list[dict]) -> str:
 
 
 async def recommend(query: str, lib: dict) -> dict:
+    # 业务层守卫:空查询(含纯空格)直接拒答,堵住绕过 Pydantic 校验的调用面
+    if not query.strip():
+        return {"query": query, "message": _NO_MATCH_MESSAGE, "cards": []}
+
     bump_search()
     candidates = _coarse_candidates(query, lib)
     if not candidates:
@@ -88,17 +94,38 @@ async def recommend(query: str, lib: dict) -> dict:
         ]
         return {"query": query, "message": None, "cards": cards}
 
-    result = await complete_json(_SYSTEM_PROMPT, _user_prompt(query, candidates), {})
-    candidate_ids = {tech["id"] for tech in candidates}
-    # 幻觉防御:候选集之外的 id 一律丢弃
-    chosen_ids = [tid for tid in (result.get("tech_ids") or []) if tid in candidate_ids]
-    reasons = result.get("reasons") or {}
+    try:
+        result = await complete_json(_SYSTEM_PROMPT, _user_prompt(query, candidates), {})
+    except (LLMError, ValueError, httpx.HTTPError):
+        # 网关抖动/畸形响应时降级为粗排 top3,不让用户拿到 500
+        cards = [
+            _build_card(query, rank, tech, lib, _mock_reason(query, tech))
+            for rank, tech in enumerate(candidates[:3], start=1)
+        ]
+        return {"query": query, "message": "AI 精选暂时不可用,以下为按相关度的粗排结果", "cards": cards}
+
+    candidate_rank = {tech["id"]: rank for rank, tech in enumerate(candidates)}
+    raw_ids = result.get("tech_ids")
+    raw_ids = raw_ids if isinstance(raw_ids, list) else []
+    # 幻觉防御:候选集之外的 id 一律丢弃;去重后按 LLM 给出的顺序截断 top3
+    chosen_ids = [
+        tid for tid in dict.fromkeys(
+            tid for tid in raw_ids if isinstance(tid, str) and tid in candidate_rank
+        )
+    ][:3]
+    reasons = result.get("reasons")
+    reasons = reasons if isinstance(reasons, dict) else {}
     if not chosen_ids:
         return {"query": query, "message": _NO_MATCH_MESSAGE, "cards": []}
 
     tech_by_id = {tech["id"]: tech for tech in candidates}
     cards = [
-        _build_card(query, rank, tech_by_id[tid], lib, reasons.get(tid))
+        _build_card(query, rank, tech_by_id[tid], lib, _reason_text(reasons, tid))
         for rank, tid in enumerate(chosen_ids, start=1)
     ]
     return {"query": query, "message": None, "cards": cards}
+
+
+def _reason_text(reasons: dict, tid: str) -> str | None:
+    reason = reasons.get(tid)
+    return reason if isinstance(reason, str) else None

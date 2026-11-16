@@ -13,12 +13,13 @@ router = APIRouter()
 
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1)
+    # 上限约束单条消息体积,防止把数十 MB 文本灌进 LLM payload
+    content: str = Field(min_length=1, max_length=1000)
 
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1, max_length=20)
-    tech_id: str | None = None
+    tech_id: str | None = Field(default=None, pattern=r"^T\d{3}$")
 
 
 @router.post("/api/chat")

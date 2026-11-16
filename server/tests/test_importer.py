@@ -176,3 +176,94 @@ async def test_validate_rejects_workbook_without_template_sheets(client, admin_h
                      headers=admin_headers)
     assert r.status_code == 400
     assert "模板" in r.json()["detail"]
+
+
+# ---- commit 服务端复核(P0-2):客户端回传的 rows 一律不可信 ----
+
+
+def make_commit_data(**overrides):
+    data = {
+        "id": "T021", "name": "测试新成果", "department": "智能制造部", "field": "人工智能",
+        "summary": "测试用简介", "core_tech": "测试核心技术", "problems": "测试问题",
+        "scenarios": "测试场景", "advantages": "测试优势", "cases": "测试案例",
+        "booth_id": "A12",
+    }
+    data.update(overrides)
+    return data
+
+
+def commit_payload(rows):
+    return {"rows": [
+        {"row_id": index + 1, "sheet": row["sheet"], "status": row.get("status", "ok"),
+         "errors": [], "data": row["data"]}
+        for index, row in enumerate(rows)
+    ]}
+
+
+def library_snapshot(directory):
+    return {p.name: p.read_bytes() for p in directory.glob("*.json")}
+
+
+async def test_commit_rejects_malformed_rows_without_writing(client, isolated_lib, admin_headers):
+    """绕过 validate 直接提交残缺行时,服务端复核必须 400 且不落库。"""
+    before = library_snapshot(isolated_lib)
+    r = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": {"id": "T999", "booth_id": "A12"}},  # 缺名称等必填
+    ]), headers=admin_headers)
+    assert r.status_code == 400
+    assert "必填字段缺失" in r.json()["detail"]
+    assert library_snapshot(isolated_lib) == before
+
+
+async def test_commit_rejects_dangling_booth_reference(client, isolated_lib, admin_headers):
+    r = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": make_commit_data(booth_id="Z99")},
+    ]), headers=admin_headers)
+    assert r.status_code == 400
+    assert "Z99" in r.json()["detail"]
+
+
+async def test_commit_allows_same_batch_booth_reference(client, isolated_lib, admin_headers):
+    """同请求内先提交展台、技术行引用该展台,应当放行。"""
+    booth = {"id": "Z99", "name": "新展台", "department": "智能制造部", "location": "新增位置"}
+    r = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "booth", "data": booth},
+        {"sheet": "tech", "data": make_commit_data(booth_id="Z99")},
+    ]), headers=admin_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["added"]["booths"] == 1
+
+
+async def test_commit_rejects_unknown_sheet(client, admin_headers):
+    r = await client.post("/api/admin/import/commit", json={"rows": [
+        {"row_id": 1, "sheet": "foo", "status": "ok", "data": {"id": "X1"}},
+    ]}, headers=admin_headers)
+    assert r.status_code == 422
+
+
+async def test_commit_strips_injected_fields(client, isolated_lib, admin_headers):
+    """data 携带模板外键(注入 tags/x/evil)时,白名单必须剥离。"""
+    injected = {**make_commit_data(), "evil": "注入", "tags": ["伪造"], "x": 999}
+    r = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": injected},
+    ]), headers=admin_headers)
+    assert r.status_code == 200, r.text
+    tech = get_tech(load_library(), "T021")
+    assert "evil" not in tech and "x" not in tech
+    assert tech["tags"] == []
+
+
+async def test_commit_rejects_overlong_field(client, isolated_lib, admin_headers):
+    r = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": make_commit_data(summary="长" * 2001)},
+    ]), headers=admin_headers)
+    assert r.status_code == 400
+    assert "2000" in r.json()["detail"]
+
+
+async def test_commit_rejects_over_500_rows(client, admin_headers):
+    rows = [{"row_id": i + 1, "sheet": "tech", "status": "ok", "data": {}}
+            for i in range(501)]
+    r = await client.post("/api/admin/import/commit", json={"rows": rows},
+                          headers=admin_headers)
+    assert r.status_code == 422

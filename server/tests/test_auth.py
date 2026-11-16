@@ -1,5 +1,9 @@
 """管理后台单账号登录门禁的契约测试(登录/鉴权依赖/登出失效)。"""
 
+import time
+
+from app import auth
+
 CREDENTIALS = {"username": "admin", "password": "admin123"}
 
 
@@ -36,4 +40,37 @@ async def test_logout_invalidates_token(client, admin_headers):
 
 async def test_commit_requires_token(client):
     resp = await client.post("/api/admin/import/commit", json={"rows": []})
+    assert resp.status_code == 401
+
+
+async def test_login_rate_limited_after_5_failures(client):
+    key = "127.0.0.1:admin"
+    auth._LOGIN_FAILS.pop(key, None)
+    try:
+        for _ in range(5):
+            resp = await client.post(
+                "/api/admin/login", json={"username": "admin", "password": "bad"}
+            )
+            assert resp.status_code == 401
+        resp = await client.post(
+            "/api/admin/login", json={"username": "admin", "password": "bad"}
+        )
+        assert resp.status_code == 429
+    finally:
+        auth._LOGIN_FAILS.pop(key, None)
+
+
+async def test_expired_token_rejected_and_pruned(client):
+    token = "expired-token"
+    auth._TOKENS[token] = time.time() - 1
+    resp = await client.get("/api/admin/me", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 401
+    assert token not in auth._TOKENS
+
+
+async def test_non_ascii_credentials_do_not_crash(client):
+    """compare_digest 走字节比较,非 ASCII 输入不应触发 TypeError。"""
+    resp = await client.post(
+        "/api/admin/login", json={"username": "管理员", "password": "密码"}
+    )
     assert resp.status_code == 401

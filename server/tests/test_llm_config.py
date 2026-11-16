@@ -87,3 +87,24 @@ def test_startup_applies_runtime_file(isolated_config, monkeypatch):
     runtime_config.apply_runtime_on_startup()
     assert settings.mock_ai is False
     assert settings.llm_api_key == "sk-restart"
+
+
+@pytest.mark.parametrize("bad_url", [
+    "http://api.example.com/v1",          # 非 https
+    "http://127.0.0.1:8000/v1",           # 环回地址
+    "https://localhost/v1",               # 本机主机名
+    "https://192.168.1.1/v1",             # 私网地址
+    "https://169.254.169.254/v1",         # 云元数据地址
+])
+async def test_save_rejects_unsafe_base_url(client, isolated_config, admin_headers, bad_url):
+    resp = await client.post(
+        "/api/admin/llm-config", json={**REAL_PAYLOAD, "llm_base_url": bad_url},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 400
+    assert not isolated_config.exists()  # 拒绝时不得写盘
+
+
+async def test_save_accepts_public_https_url(client, isolated_config, admin_headers):
+    resp = await client.post("/api/admin/llm-config", json=REAL_PAYLOAD, headers=admin_headers)
+    assert resp.status_code == 200

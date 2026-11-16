@@ -5,6 +5,7 @@
 """
 
 import io
+import re
 
 from openpyxl import Workbook, load_workbook
 
@@ -171,6 +172,45 @@ OPTIONAL_TEXT_FIELDS = {
     "expert": ("title", "contact", "specialty", "schedule"),
 }
 
+MAX_FIELD_CHARS = 2000
+
+
+def clean_commit_data(sheet: str, data: dict) -> dict:
+    """提交入口的字段白名单:只保留 FIELD_MAP 定义的字段,非字符串强转字符串。
+
+    客户端回传的 data 一律不可信:tags/status/x/y 等模板外键(或注入键)
+    在这里被剥离,tags/status 由 _normalize_row 补默认值,展台坐标由
+    commit_rows 按占位策略重算,客户端无法绕过。
+    """
+    cleaned = {}
+    for key in FIELD_MAP[sheet].values():
+        if key in data:
+            value = data[key]
+            cleaned[key] = value if isinstance(value, str) else str(value)
+    return cleaned
+
+
+def check_commit_row(lib: dict, sheet: str, data: dict, batch_booth_ids: set) -> list[str]:
+    """commit 前的服务端复核:必填、展台引用、字段长度。
+
+    重复 ID 不在此拦截(由 commit_rows 计入 skipped,防双击语义不变);
+    展台引用允许指向本批次中同请求提交的新展台。
+    """
+    errors = []
+    for field in REQUIRED[sheet]:
+        if not data.get(field):
+            errors.append("必填字段缺失: " + CN_BY_FIELD[sheet][field])
+    for key, value in data.items():
+        if isinstance(value, str) and len(value) > MAX_FIELD_CHARS:
+            errors.append(f"字段「{CN_BY_FIELD[sheet].get(key, key)}」超过 {MAX_FIELD_CHARS} 字")
+            break
+    if sheet != "booth":
+        booth_ref = data.get("booth_id") or ""
+        if booth_ref and booth_ref not in {b["id"] for b in lib["booths"]} \
+                and booth_ref not in batch_booth_ids:
+            errors.append(f"展台编号「{booth_ref}」在合并库中不存在")
+    return errors
+
 
 def _normalize_row(sheet: str, data: dict) -> dict:
     """模板不含 tags 列,且部分列为选填;入库前统一补默认值,
@@ -198,7 +238,7 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
 
     for row in rows:
         sheet = row["sheet"]
-        data = row["data"]
+        data = clean_commit_data(sheet, row["data"])
         record_id = data.get("id") or ""
         if not record_id or record_id in existing_ids[sheet]:
             skipped += 1

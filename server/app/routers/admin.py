@@ -1,5 +1,7 @@
 """管理后台接口:模板下载、导入校验、导入合并。"""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -7,7 +9,14 @@ from pydantic import BaseModel, Field
 from app import runtime_config
 from app.auth import require_admin
 from app.data_store import load_library
-from app.importer import commit_rows, generate_template, parse_workbook, validate_rows
+from app.importer import (
+    check_commit_row,
+    clean_commit_data,
+    commit_rows,
+    generate_template,
+    parse_workbook,
+    validate_rows,
+)
 from app.metrics import search_count
 from app.ppt_importer import parse_ppt
 
@@ -19,14 +28,14 @@ XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 
 class CommitRow(BaseModel):
     row_id: int
-    sheet: str
+    sheet: Literal["tech", "booth", "expert"]
     status: str
     errors: list[str] = Field(default_factory=list)
     data: dict
 
 
 class CommitRequest(BaseModel):
-    rows: list[CommitRow]
+    rows: list[CommitRow] = Field(max_length=500)
 
 
 class LlmConfigPayload(BaseModel):
@@ -94,10 +103,32 @@ def import_ppt_revalidate(body: PptCardPayload):
 
 @router.post("/api/admin/import/commit")
 def import_commit(body: CommitRequest):
-    return commit_rows(
-        load_library(),
-        [row.model_dump() for row in body.rows if row.status != "error"],
-    )
+    """客户端回传的 rows 一律不可信:提交前重跑必填/引用/长度复核并做字段白名单。
+
+    复核失败整批拒绝(400),不落库;重复 ID 不算错误,仍由 commit_rows skip。
+    """
+    lib = load_library()
+    batch_booth_ids = {
+        row.data["id"] for row in body.rows
+        if row.sheet == "booth" and isinstance(row.data.get("id"), str) and row.data.get("id")
+    }
+    rejected: list[str] = []
+    cleaned_rows = []
+    for row in body.rows:
+        data = clean_commit_data(row.sheet, row.data)
+        errors = check_commit_row(lib, row.sheet, data, batch_booth_ids)
+        if errors:
+            rejected.append(f"行{row.row_id}({';'.join(errors)})")
+        else:
+            payload = row.model_dump()
+            payload["data"] = data
+            cleaned_rows.append(payload)
+    if rejected:
+        raise HTTPException(
+            status_code=400,
+            detail="以下行未通过服务端复核,已拒绝导入:" + ";".join(rejected[:5]),
+        )
+    return commit_rows(lib, cleaned_rows)
 
 
 def _llm_config_response() -> dict:

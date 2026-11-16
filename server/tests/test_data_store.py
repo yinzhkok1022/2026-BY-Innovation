@@ -1,5 +1,10 @@
 """模拟成果库与数据访问层的契约测试。"""
 
+import threading
+
+import pytest
+
+from app import data_store
 from app.data_store import get_tech, hot_tags, load_library
 
 REQUIRED_HOT_TAGS = ["人工智能", "机器人", "新能源", "大数据", "智能制造", "数字化转型"]
@@ -71,3 +76,45 @@ def test_get_tech_missing_returns_none():
     lib = load_library()
     assert get_tech(lib, "T999") is None
     assert get_tech(lib, "T001")["name"] == "自适应协作机器人系统"
+
+
+# ---- save_library 原子写(P0-5) ----
+
+
+def empty_lib():
+    return {name: [] for name in data_store._LIB_FILES}
+
+
+def test_save_serialization_failure_writes_nothing(tmp_path, monkeypatch):
+    """任一表不可序列化时,必须在写盘前失败,四文件字节保持不变。"""
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+    data_store.save_library(empty_lib())
+    before = {p.name: p.read_bytes() for p in tmp_path.glob("*.json")}
+    broken = empty_lib()
+    broken["techs"] = [{"id": object()}]  # json.dumps 必然抛 TypeError
+    with pytest.raises(TypeError):
+        data_store.save_library(broken)
+    after = {p.name: p.read_bytes() for p in tmp_path.glob("*.json")}
+    assert before == after
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_save_concurrent_writes_leave_consistent_library(tmp_path, monkeypatch):
+    """并发保存后,库内容必为某一版本的完整快照,且无临时文件残留。"""
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+    data_store.save_library(empty_lib())
+
+    def worker(count):
+        local = empty_lib()
+        local["techs"] = [{"id": f"T{i:03d}"} for i in range(1, count + 1)]
+        data_store.save_library(local)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in (30, 60)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    loaded = load_library()
+    assert len(loaded["techs"]) in (30, 60)
+    assert not list(tmp_path.glob("*.tmp"))

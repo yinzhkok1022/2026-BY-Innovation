@@ -145,10 +145,11 @@ async def test_ppt_revalidate_endpoint(client, isolated_lib, admin_headers):
 
 
 async def test_ppt_commit_flow(client, isolated_lib, admin_headers):
-    """抽取 → 管理员补 技术编号/展台编号 → 走既有 commit 入库。"""
+    """抽取 → 管理员补齐必填字段(编号/展台/领域/简介)→ 走既有 commit 入库。"""
     content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])
     fields = (await upload_ppt(client, content, admin_headers)).json()["fields"]
-    fields.update({"id": "T021", "booth_id": "A12"})
+    # 服务端复核要求必填齐全:与真实 UI 一致,管理员补全后才能提交
+    fields.update({"id": "T021", "booth_id": "A12", "field": "人工智能", "summary": "测试简介"})
     row = {"row_id": 1, "sheet": "tech", "status": "ok", "errors": [], "data": fields}
     r = await client.post("/api/admin/import/commit",
                           json={"rows": [row]}, headers=admin_headers)

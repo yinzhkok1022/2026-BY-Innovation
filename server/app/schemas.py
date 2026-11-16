@@ -1,8 +1,14 @@
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StringConstraints
 
 
 class RecommendRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=200, description="自然语言需求描述")
+    # strip_whitespace 让纯空格输入在 API 层就 422,不给业务层留假匹配口子
+    query: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+    ] = Field(description="自然语言需求描述")
 
 
 class RecommendCard(BaseModel):

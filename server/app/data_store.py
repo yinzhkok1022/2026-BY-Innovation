@@ -6,12 +6,17 @@
 
 import json
 import os
+import threading
 from collections import Counter
 from pathlib import Path
 
 _DEFAULT_DIR = Path(__file__).parents[2] / "data"
 
 _LIB_FILES = ("techs", "booths", "experts", "departments")
+
+# load/save 共用一把进程内锁:并发导入不再交错写,Windows 下 os.replace
+# 期间也不会读到半新半旧的文件组合
+_IO_LOCK = threading.RLock()
 
 
 def _data_dir() -> Path:
@@ -22,18 +27,39 @@ def _data_dir() -> Path:
 def load_library() -> dict:
     data_dir = _data_dir()
     lib = {}
-    for name in _LIB_FILES:
-        with open(data_dir / f"{name}.json", encoding="utf-8") as f:
-            lib[name] = json.load(f)
+    with _IO_LOCK:
+        for name in _LIB_FILES:
+            with open(data_dir / f"{name}.json", encoding="utf-8") as f:
+                lib[name] = json.load(f)
     return lib
 
 
 def save_library(lib: dict) -> None:
+    """原子写:先全部序列化(失败则零写入),再临时文件 + os.replace 逐个替换。
+
+    单文件替换是原子的,任一环节失败都不会留下被截断的半截 JSON;
+    finally 负责清理残留的临时文件。
+    """
     data_dir = _data_dir()
-    for name in _LIB_FILES:
-        with open(data_dir / f"{name}.json", "w", encoding="utf-8") as f:
-            json.dump(lib[name], f, ensure_ascii=False, indent=2)
-            f.write("\n")
+    payloads = {
+        name: json.dumps(lib[name], ensure_ascii=False, indent=2) + "\n"
+        for name in _LIB_FILES
+    }
+    tmp_files: list[Path] = []
+    try:
+        with _IO_LOCK:
+            for name, text in payloads.items():
+                tmp = data_dir / f"{name}.json.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(text)
+                    f.flush()
+                    os.fsync(f.fileno())
+                tmp_files.append(tmp)
+            for tmp in tmp_files:
+                os.replace(tmp, tmp.with_suffix(""))
+    finally:
+        for tmp in tmp_files:
+            tmp.unlink(missing_ok=True)
 
 
 def get_tech(lib: dict, tech_id: str):

@@ -12,6 +12,12 @@ const username = ref('')
 const password = ref('')
 const loading = ref(false)
 
+// 回跳地址只接受站内相对路径,防 //evil.com / \evil.com 形态的开放重定向
+function safeRedirect(target) {
+  const path = String(target || '')
+  return path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\') ? path : '/admin'
+}
+
 async function onSubmit() {
   if (!username.value || !password.value) {
     ElMessage.warning('请输入用户名和密码')
@@ -20,7 +26,7 @@ async function onSubmit() {
   loading.value = true
   try {
     await auth.login(username.value, password.value)
-    router.push(String(route.query.redirect || '/admin'))
+    router.push(safeRedirect(route.query.redirect))
   } catch (err) {
     ElMessage.error(err.message || '登录失败')
   } finally {
