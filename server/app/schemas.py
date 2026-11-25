@@ -2,6 +2,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints
 
+# 理由文案长度上限:后端切片 + Pydantic 响应校验双保险,前端再做展示兜底
+REASON_MAX_LEN = 160
+
 
 class RecommendRequest(BaseModel):
     # strip_whitespace 让纯空格输入在 API 层就 422,不给业务层留假匹配口子
@@ -17,7 +20,7 @@ class RecommendCard(BaseModel):
     name: str
     tags: list[str]
     summary: str
-    reason: str
+    reason: Annotated[str, StringConstraints(max_length=REASON_MAX_LEN + 1)]
     booth_id: str
     booth_name: str
     department: str

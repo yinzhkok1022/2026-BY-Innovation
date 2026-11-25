@@ -71,7 +71,7 @@ MOCK 模式用于验证推荐管道确定性(预期 100%);真实 LLM 模式用�
 ## 测试
 
 ```bash
-cd server && .venv/Scripts/python -m pytest tests/ -v   # 后端 94 项测试
+cd server && .venv/Scripts/python -m pytest tests/ -v   # 后端 109 项测试
 cd web && npm test                                      # 前端收藏 store(vitest)
 cd web && npm run e2e                                   # 浏览器端到端看护测试(Playwright,36 项)
 cd web && npm run e2e:headed                            # 有头模式观察执行过程

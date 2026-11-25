@@ -44,6 +44,14 @@ const gradient = computed(() =>
 )
 const initial = computed(() => String(props.card.name || '').slice(0, 2))
 const badgeColors = { 1: '#f5a623', 2: '#8b93a7', 3: '#e8843c' }
+
+// 理由文案的展示兜底:后端已做事实白名单打码,这里再限制长度,
+// 防止旧数据或绕过接口的卡片把超长文案挤进布局。
+const REASON_DISPLAY_MAX = 161
+const safeReason = computed(() => {
+  const text = String(props.card.reason || '')
+  return text.length > REASON_DISPLAY_MAX ? text.slice(0, REASON_DISPLAY_MAX) + '…' : text
+})
 </script>
 
 <template>
@@ -72,7 +80,7 @@ const badgeColors = { 1: '#f5a623', 2: '#8b93a7', 3: '#e8843c' }
         <span v-for="tag in card.tags" :key="tag" class="tag-pill">{{ tag }}</span>
       </div>
       <p class="tech-card__summary">{{ card.summary }}</p>
-      <p v-if="card.reason" class="tech-card__reason">✦ {{ card.reason }}</p>
+      <p v-if="safeReason" class="tech-card__reason">✦ {{ safeReason }}</p>
       <div class="tech-card__meta">
         <span>🏢 展台号: {{ card.booth_id }}</span>
         <span>👥 所属部门: {{ card.department }}</span>

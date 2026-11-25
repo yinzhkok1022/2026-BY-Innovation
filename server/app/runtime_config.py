@@ -100,6 +100,7 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     """临时文件 + os.replace 原子替换,任何时刻磁盘上不会有半截配置。"""
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.chmod(tmp, 0o600)  # 含明文 API key,仅属主可读;Windows 上为尽力而为
     os.replace(tmp, path)
 
 
