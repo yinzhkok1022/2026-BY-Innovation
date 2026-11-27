@@ -66,6 +66,7 @@ class LlmConfigPayload(BaseModel):
     llm_api_key: str | None = None  # 空串表示保留已配置值
     llm_model: str | None = None
     llm_verify_ssl: bool | None = None
+    llm_proxy_mode: Literal["auto", "direct", "system"] | None = None
     clear_api_key: bool = False  # 显式吊销已配置密钥(误配/泄露时使用)
     # PPT 视觉模型(可选):base_url/api_key 留空时默认复用上方主模型配置
     vision_base_url: str | None = None
@@ -80,6 +81,7 @@ class LlmTestPayload(BaseModel):
     llm_api_key: str | None = None  # 留空时自动沿用当前已保存密钥
     llm_model: str | None = None
     llm_verify_ssl: bool | None = None
+    llm_proxy_mode: Literal["auto", "direct", "system"] | None = None
     vision_base_url: str | None = None
     vision_api_key: str | None = None
     vision_model: str | None = None
@@ -204,6 +206,7 @@ def _llm_config_response() -> dict:
         "llm_api_key_set": bool(eff["llm_api_key"]),
         "llm_model": eff["llm_model"],
         "llm_verify_ssl": bool(eff["llm_verify_ssl"]),
+        "llm_proxy_mode": eff["llm_proxy_mode"] or "auto",
         "vision_base_url": eff["vision_base_url"],
         "vision_api_key": runtime_config.masked_key(eff["vision_api_key"]),
         "vision_api_key_set": bool(eff["vision_api_key"]),
@@ -232,6 +235,8 @@ async def test_llm_config(body: LlmTestPayload):
     probe_kwargs: dict = {}
     if body.llm_verify_ssl is not None and bool(body.llm_verify_ssl) != bool(eff["llm_verify_ssl"]):
         probe_kwargs["verify_ssl"] = bool(body.llm_verify_ssl)
+    if body.llm_proxy_mode is not None and body.llm_proxy_mode != (eff["llm_proxy_mode"] or "auto"):
+        probe_kwargs["proxy_mode"] = body.llm_proxy_mode
     if body.target == "vision":
         base_url = (
             (body.vision_base_url or "").strip()

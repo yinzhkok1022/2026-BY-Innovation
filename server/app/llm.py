@@ -14,18 +14,20 @@ import json
 import os
 import ssl
 import time
+import urllib.request
 
 import httpx
 from PIL import Image
 
 from app.config import settings
-from app.runtime_config import is_direct_intranet_url
+from app.runtime_config import is_direct_host_url
 
 _TIMEOUT_SECONDS = 30.0
 _VISION_TIMEOUT_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 20.0
 _PROBE_MAX_TOKENS = 512
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+_PROXY_FALLBACK_STATUS = {502, 503, 504}
 _PROBE_IMAGE_DATA_URL: str | None = None
 _PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
@@ -51,21 +53,62 @@ def _get_client() -> httpx.AsyncClient:
     return _client
 
 
-def _has_proxy_env() -> bool:
-    return any(os.environ.get(k) for k in _PROXY_ENV_KEYS)
+_DEFAULT_GET_CLIENT = _get_client
 
 
-def _select_client(url: str, *, verify_ssl: bool | None = None) -> httpx.AsyncClient:
-    """按目标地址与 TLS 配置选择复用客户端。
+def _has_active_proxy() -> bool:
+    """检测当前进程是否存在环境变量代理或操作系统级代理(含 Windows 注册表代理)。"""
+    if any(os.environ.get(k) for k in _PROXY_ENV_KEYS):
+        return True
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:  # noqa: BLE001
+        return False
+    return any(proxies.get(k) for k in ("http", "https", "all"))
 
-    当宿主机存在 HTTP_PROXY/HTTPS_PROXY 环境变量且目标为内网/本机固定 IP 时,
-    自动走 trust_env=False 直连,避免内网固定 IP 被误送往外网代理导致失败。
+
+def _effective_proxy_mode(proxy_mode: str | None = None) -> str:
+    mode = (proxy_mode if proxy_mode is not None else settings.llm_proxy_mode) or "auto"
+    mode = mode.strip().lower()
+    return mode if mode in ("auto", "direct", "system") else "auto"
+
+
+def _should_use_direct(url: str, proxy_mode: str) -> bool:
+    if proxy_mode == "direct":
+        return True
+    if proxy_mode == "system":
+        return False
+    # auto: 固定 IP(含私网与企业固定公网 IP)及内网域名默认直连,公网域名跟随系统代理
+    return is_direct_host_url(url)
+
+
+def _select_client(
+    url: str,
+    *,
+    verify_ssl: bool | None = None,
+    proxy_mode: str | None = None,
+    force_trust_env: bool | None = None,
+) -> httpx.AsyncClient:
+    """按目标地址、代理策略与 TLS 配置选择复用客户端。
+
+    当单测 monkeypatch 了 _get_client 时直接委托之,避免在开了系统代理的开发机上
+    误触发真实网络客户端;生产模式下则严格按 (trust_env, verify) 路由:
+    - 固定 IP / 内网域名(或 direct 模式)使用 trust_env=False 绕过 Windows/环境代理直连;
+    - 公网域名(或 system 模式)使用 trust_env=True 遵循系统/环境代理。
     """
-    effective_verify = bool(settings.llm_verify_ssl if verify_ssl is None else verify_ssl)
-    bypass_proxy = _has_proxy_env() and is_direct_intranet_url(url)
-    if not bypass_proxy and effective_verify == bool(settings.llm_verify_ssl):
+    if _get_client is not _DEFAULT_GET_CLIENT:
         return _get_client()
-    key = (not bypass_proxy, effective_verify)
+
+    effective_verify = bool(settings.llm_verify_ssl if verify_ssl is None else verify_ssl)
+    if force_trust_env is not None:
+        trust_env = force_trust_env
+    else:
+        mode = _effective_proxy_mode(proxy_mode)
+        trust_env = not _should_use_direct(url, mode)
+
+    if trust_env and effective_verify == bool(settings.llm_verify_ssl):
+        return _get_client()
+    key = (trust_env, effective_verify)
     client = _extra_clients.get(key)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(
@@ -75,6 +118,43 @@ def _select_client(url: str, *, verify_ssl: bool | None = None) -> httpx.AsyncCl
         )
         _extra_clients[key] = client
     return client
+
+
+async def _post_with_proxy_fallback(
+    url: str,
+    post_kwargs: dict,
+    *,
+    verify_ssl: bool | None = None,
+    proxy_mode: str | None = None,
+) -> tuple[httpx.Response, bool]:
+    """发 POST 请求;auto 模式下若公网/内网域名经系统代理返回 502/503/504 或代理错误,自动回退直连重试一次。
+
+    返回 (response, used_proxy),便于报错提示判断是否由代理触发。
+    """
+    mode = _effective_proxy_mode(proxy_mode)
+    client = _select_client(url, verify_ssl=verify_ssl, proxy_mode=mode)
+    used_proxy = bool(getattr(client, "_trust_env", True)) and _has_active_proxy()
+    can_fallback_direct = (
+        _get_client is _DEFAULT_GET_CLIENT
+        and mode == "auto"
+        and used_proxy
+    )
+    try:
+        resp = await client.post(url, **post_kwargs)
+    except (httpx.ProxyError, httpx.ConnectError):
+        if not can_fallback_direct:
+            raise
+        direct_client = _select_client(url, verify_ssl=verify_ssl, force_trust_env=False)
+        return await direct_client.post(url, **post_kwargs), False
+
+    if can_fallback_direct and resp.status_code in _PROXY_FALLBACK_STATUS:
+        direct_client = _select_client(url, verify_ssl=verify_ssl, force_trust_env=False)
+        try:
+            direct_resp = await direct_client.post(url, **post_kwargs)
+            return direct_resp, False
+        except httpx.HTTPError:
+            return resp, True
+    return resp, used_proxy
 
 
 async def aclose_client() -> None:
@@ -217,7 +297,7 @@ async def _chat_once(
     }
     if timeout is not None:
         post_kwargs["timeout"] = timeout
-    resp = await _select_client(target_url).post(target_url, **post_kwargs)
+    resp, _ = await _post_with_proxy_fallback(target_url, post_kwargs)
     resp.raise_for_status()
     try:
         return resp.json()["choices"][0]["message"]["content"]
@@ -300,6 +380,7 @@ async def probe_connection(
     *,
     with_image: bool = False,
     verify_ssl: bool | None = None,
+    proxy_mode: str | None = None,
 ) -> dict:
     """管理后台一键连通性测试:用指定参数发简短探测请求,不改写全局 settings。"""
     start = time.perf_counter()
@@ -319,13 +400,18 @@ async def probe_connection(
         # 过小(如 16)会在思考中截断导致缺失 content
         "max_tokens": _PROBE_MAX_TOKENS,
     }
+    used_proxy = False
     try:
-        resp = await _select_client(url, verify_ssl=verify_ssl).post(
+        resp, used_proxy = await _post_with_proxy_fallback(
             url,
-            json=payload,
-            headers={"Authorization": f"Bearer {api_key}"},
-            follow_redirects=False,
-            timeout=_PROBE_TIMEOUT_SECONDS,
+            {
+                "json": payload,
+                "headers": {"Authorization": f"Bearer {api_key}"},
+                "follow_redirects": False,
+                "timeout": _PROBE_TIMEOUT_SECONDS,
+            },
+            verify_ssl=verify_ssl,
+            proxy_mode=proxy_mode,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -342,6 +428,8 @@ async def probe_connection(
             detail = "接口或模型不存在(HTTP 404),请检查接口地址(/v1)与模型名称"
         elif status == 429:
             detail = "触发限流或配额不足(HTTP 429),请稍后重试"
+        elif status in (502, 503, 504) and used_proxy:
+            detail = f"上游或系统代理返回 HTTP {status},若目标无需代理请将代理策略切换为「直连」"
         else:
             detail = f"上游服务返回 HTTP {status}"
         if hint:

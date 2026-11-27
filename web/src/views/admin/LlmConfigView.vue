@@ -9,6 +9,7 @@ const form = reactive({
   llm_api_key: '',
   llm_model: '',
   llm_verify_ssl: true,
+  llm_proxy_mode: 'auto',
   vision_base_url: '',
   vision_api_key: '',
   vision_model: '',
@@ -31,6 +32,7 @@ function applyConfigResponse(cfg) {
   form.llm_base_url = cfg.llm_base_url || ''
   form.llm_model = cfg.llm_model || ''
   form.llm_verify_ssl = cfg.llm_verify_ssl !== false
+  form.llm_proxy_mode = cfg.llm_proxy_mode || 'auto'
   form.llm_api_key = '' // 密码框不回显,key 留空表示保留已配置值
   keySet.value = Boolean(cfg.llm_api_key_set)
   maskedKey.value = cfg.llm_api_key || ''
@@ -77,6 +79,7 @@ async function onTest() {
       llm_api_key: form.llm_api_key,
       llm_model: form.llm_model,
       llm_verify_ssl: form.llm_verify_ssl,
+      llm_proxy_mode: form.llm_proxy_mode,
     })
     probeResult.value = res
     if (res.ok) {
@@ -101,6 +104,7 @@ async function onTestVision() {
       llm_base_url: form.llm_base_url,
       llm_api_key: form.llm_api_key,
       llm_verify_ssl: form.llm_verify_ssl,
+      llm_proxy_mode: form.llm_proxy_mode,
       vision_base_url: form.vision_base_url,
       vision_api_key: form.vision_api_key,
       vision_model: form.vision_model,
@@ -217,6 +221,14 @@ onMounted(load)
         <el-form-item label="校验 HTTPS 证书">
           <el-switch v-model="form.llm_verify_ssl" />
           <span class="llm-config-page__tip">内网固定 IP 使用自签名 HTTPS 证书时可关闭</span>
+        </el-form-item>
+        <el-form-item label="连接代理策略">
+          <el-radio-group v-model="form.llm_proxy_mode" size="small">
+            <el-radio-button value="auto">自动（推荐）</el-radio-button>
+            <el-radio-button value="direct">直连（绕过代理）</el-radio-button>
+            <el-radio-button value="system">跟随系统代理</el-radio-button>
+          </el-radio-group>
+          <span class="llm-config-page__tip">自动：固定 IP 与内网域名直连，公网域名走系统代理（失败时自动尝试直连）</span>
         </el-form-item>
         <el-form-item>
           <el-button :loading="testing" :disabled="saving || loading" @click="onTest">测试连接</el-button>

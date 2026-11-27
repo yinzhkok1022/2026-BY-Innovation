@@ -14,7 +14,7 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("INNOVATION_LLM_CONFIG_FILE", str(tmp_path / "llm.json"))
     for field in (
         "mock_ai", "llm_base_url", "llm_api_key", "llm_model",
-        "llm_allow_private_network", "llm_allowed_hosts", "llm_verify_ssl",
+        "llm_allow_private_network", "llm_allowed_hosts", "llm_verify_ssl", "llm_proxy_mode",
         "vision_base_url", "vision_api_key", "vision_model",
     ):
         monkeypatch.setattr(settings, field, getattr(settings, field))
@@ -220,19 +220,100 @@ async def test_llm_verify_ssl_save_and_probe_override(
     assert saved["llm_verify_ssl"] is False
 
 
-async def test_direct_intranet_ip_bypasses_env_proxy(monkeypatch):
-    """宿主机设置了 HTTP_PROXY 时,访问内网固定 IP 自动用 trust_env=False 直连,公网地址仍走默认客户端。"""
+async def test_direct_ip_and_domain_proxy_routing(monkeypatch):
+    """auto 模式下固定 IP(含私网与公网段固定 IP)及内网域名自动直连,公网域名跟随系统/环境代理;direct/system 可显式覆盖。"""
     from app import llm
 
     monkeypatch.setenv("HTTP_PROXY", "http://corp-proxy.example.com:8080")
+    monkeypatch.setattr(settings, "llm_proxy_mode", "auto")
     await llm.aclose_client()
     try:
-        intranet_client = llm._select_client("http://10.10.20.30:8000/v1/chat/completions")
-        public_client = llm._select_client("https://api.example.com/v1/chat/completions")
-        assert intranet_client._trust_env is False
-        assert public_client._trust_env is True
+        private_ip_client = llm._select_client("http://10.10.20.30:8000/v1/chat/completions")
+        fixed_public_ip_client = llm._select_client("http://118.145.229.115:8091/v1/chat/completions")
+        internal_domain_client = llm._select_client("http://llm.corp.internal:8000/v1/chat/completions")
+        public_domain_client = llm._select_client("https://api.example.com/v1/chat/completions")
+
+        assert private_ip_client._trust_env is False
+        assert fixed_public_ip_client._trust_env is False
+        assert internal_domain_client._trust_env is False
+        assert public_domain_client._trust_env is True
+
+        # 显式覆盖
+        assert llm._select_client("https://api.example.com/v1/chat/completions", proxy_mode="direct")._trust_env is False
+        assert llm._select_client("http://118.145.229.115:8091/v1/chat/completions", proxy_mode="system")._trust_env is True
     finally:
         await llm.aclose_client()
+
+
+async def test_auto_proxy_mode_falls_back_to_direct_on_503(monkeypatch):
+    """auto 模式下公网/内网域名经系统代理返回 503 时,自动回退直连(trust_env=False)并成功返回。"""
+    import httpx
+    from app import llm
+
+    req = httpx.Request("POST", "https://llm.company.com/v1/chat/completions")
+    calls = []
+
+    class FakeProxyClient:
+        _trust_env = True
+
+        async def post(self, url, **kwargs):
+            calls.append("proxy")
+            return httpx.Response(503, request=req)
+
+    class FakeDirectClient:
+        _trust_env = False
+
+        async def post(self, url, **kwargs):
+            calls.append("direct")
+            return httpx.Response(200, request=req, json={
+                "choices": [{"message": {"content": "OK"}}],
+            })
+
+    def fake_select(url, *, verify_ssl=None, proxy_mode=None, force_trust_env=None):
+        if force_trust_env is False:
+            return FakeDirectClient()
+        return FakeProxyClient()
+
+    monkeypatch.setattr(settings, "llm_proxy_mode", "auto")
+    monkeypatch.setattr(llm, "_has_active_proxy", lambda: True)
+    monkeypatch.setattr(llm, "_select_client", fake_select)
+    out = await llm.probe_connection("https://llm.company.com/v1", "sk-x", "m")
+    assert out["ok"] is True
+    assert out["reply"] == "OK"
+    assert calls == ["proxy", "direct"]
+
+
+async def test_llm_proxy_mode_save_and_probe_override(
+    client, isolated_config, admin_headers, monkeypatch
+):
+    """代理策略支持保存持久化与测试连接前表单预览。"""
+    captured = {}
+
+    async def fake_probe(base_url, api_key, model, **kwargs):
+        captured.update(base_url=base_url, kwargs=kwargs)
+        return {"ok": True, "latency_ms": 30, "reply": "OK"}
+
+    monkeypatch.setattr("app.llm.probe_connection", fake_probe)
+    probe_resp = await client.post("/api/admin/llm-config/test", json={
+        "llm_base_url": "http://118.145.229.115:8091/v1",
+        "llm_api_key": "sk-test",
+        "llm_model": "glm-5.3-flash",
+        "llm_proxy_mode": "direct",
+    }, headers=admin_headers)
+    assert probe_resp.status_code == 200
+    assert captured["kwargs"] == {"proxy_mode": "direct"}
+
+    save_resp = await client.post("/api/admin/llm-config", json={
+        "mock_ai": False,
+        "llm_base_url": "http://118.145.229.115:8091/v1",
+        "llm_api_key": "sk-test",
+        "llm_model": "glm-5.3-flash",
+        "llm_proxy_mode": "direct",
+    }, headers=admin_headers)
+    assert save_resp.status_code == 200
+    assert save_resp.json()["llm_proxy_mode"] == "direct"
+    assert settings.llm_proxy_mode == "direct"
+    assert json.loads(isolated_config.read_text(encoding="utf-8"))["llm_proxy_mode"] == "direct"
 
 
 async def test_probe_ssl_error_and_completions_url_normalization(monkeypatch):

@@ -54,6 +54,7 @@ LLM_MODEL=            # 模型名称
 LLM_ALLOW_PRIVATE_NETWORK=true  # 默认放行公司内网私有 IP 直连(云元数据/链路本地始终拦截)
 LLM_ALLOWED_HOSTS=    # 可选主机/CIDR 白名单(如 10.10.20.30,127.0.0.1);非空时仅放行白名单
 LLM_VERIFY_SSL=true   # 内网自签名 HTTPS 证书可设为 false(也可在管理后台界面切换)
+LLM_PROXY_MODE=auto   # auto=固定IP/内网直连+公网走系统代理(失败自动回退直连);direct=始终直连;system=始终走代理
 ```
 
 - `MOCK_AI=true`(默认):推荐/对话返回预设结果,任何时刻都可点击演示。

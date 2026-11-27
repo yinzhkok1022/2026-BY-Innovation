@@ -20,10 +20,13 @@ _FIELDS = (
     "llm_api_key",
     "llm_model",
     "llm_verify_ssl",
+    "llm_proxy_mode",
     "vision_base_url",
     "vision_api_key",
     "vision_model",
 )
+
+_VALID_PROXY_MODES = frozenset({"auto", "direct", "system"})
 
 # 并发保存串行化:防止两个保存请求交错写坏配置文件
 _SAVE_LOCK = threading.Lock()
@@ -96,16 +99,32 @@ def _host_matches_allowlist(
     return False
 
 
-def is_direct_intranet_url(url: str) -> bool:
-    """判断目标 URL 是否指向内网/本机直连 IP(用于绕过系统外网 HTTP_PROXY 代理)。"""
+_DIRECT_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".intra", ".corp")
+
+
+def is_direct_host_url(url: str) -> bool:
+    """判断目标 URL 是否适合直连(任意固定 IP 地址或内网/本机后缀域名)。
+
+    无论固定 IP 属于 RFC1918 私网段(10/8, 172.16/12, 192.168/16)还是企业自建
+    固定公网段(如 118.x.x.x:8091),走系统/外网代理(如 127.0.0.1:10808)常返回 503,
+    因此 auto 模式下固定 IP 默认直连。
+    """
     host = urlsplit((url or "").strip()).hostname
     if not host:
         return False
+    lowered = host.lower().rstrip(".")
+    if lowered == "localhost" or lowered.endswith(_DIRECT_HOST_SUFFIXES):
+        return True
     try:
-        ip = _unwrap_ip(ipaddress.ip_address(host.lower().rstrip(".")))
+        ipaddress.ip_address(lowered)
+        return True
     except ValueError:
         return False
-    return ip.is_loopback or _is_intranet_ip(ip)
+
+
+def is_direct_intranet_url(url: str) -> bool:
+    """向后兼容别名:判断目标 URL 是否为直连 IP/内网地址。"""
+    return is_direct_host_url(url)
 
 
 def validate_base_url(url: str) -> None:
@@ -280,6 +299,15 @@ def save_runtime(cfg: dict) -> dict:
             return eff[field]
         return value if isinstance(value, str) else str(value)
 
+    raw_proxy_mode = cfg.get("llm_proxy_mode")
+    proxy_mode = (
+        eff["llm_proxy_mode"]
+        if raw_proxy_mode is None
+        else str(raw_proxy_mode).strip().lower()
+    ) or "auto"
+    if proxy_mode not in _VALID_PROXY_MODES:
+        raise ValueError("LLM 代理策略仅支持 auto / direct / system")
+
     merged = {
         "mock_ai": bool(cfg["mock_ai"]) if cfg.get("mock_ai") is not None else eff["mock_ai"],
         "llm_base_url": merge("llm_base_url").strip(),
@@ -290,6 +318,7 @@ def save_runtime(cfg: dict) -> dict:
             if cfg.get("llm_verify_ssl") is not None
             else bool(eff["llm_verify_ssl"])
         ),
+        "llm_proxy_mode": proxy_mode,
         "vision_base_url": merge("vision_base_url").strip(),
         "vision_api_key": merge("vision_api_key").strip(),
         "vision_model": merge("vision_model").strip(),
