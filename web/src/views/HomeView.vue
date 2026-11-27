@@ -82,6 +82,7 @@ const featuredCards = computed(() =>
     booth_id: tech.booth_id,
     booth_name: boothNameById.value[tech.booth_id] || '',
     department: tech.department,
+    media_count: Array.isArray(tech.media) ? tech.media.length : 0,
     reason: '',
     match_score: 0,
   })),

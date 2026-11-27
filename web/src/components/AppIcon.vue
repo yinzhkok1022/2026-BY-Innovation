@@ -126,6 +126,11 @@ const ICONS = {
   send: [
     { tag: 'path', d: 'M21 3 10 14M21 3l-6.5 18-3.5-7-7-3.5L21 3z' },
   ],
+  image: [
+    { tag: 'rect', x: 3, y: 4, width: 18, height: 16, rx: 2 },
+    { tag: 'circle', cx: 8.5, cy: 9.5, r: 1.5 },
+    { tag: 'path', d: 'M21 15l-5-5L5 20' },
+  ],
 }
 
 const shapes = computed(() => ICONS[props.name] || ICONS.spark)

@@ -53,6 +53,9 @@ FIELD_MAP = {
 
 # 历史演示数据与 PPT 导入沿用的技术字段(Excel 模板不再包含,提交白名单与归一化兼容保留)
 LEGACY_TECH_FIELDS = ("core_tech", "scenarios", "advantages", "cases")
+EXCEL_TECH_FIELDS = tuple(FIELD_MAP["tech"].values())
+PPT_DETAIL_FIELDS = LEGACY_TECH_FIELDS
+PPT_OVERLAP_FIELDS = ("summary", "problems")
 LEGACY_CN_BY_FIELD = {
     "core_tech": "核心技术",
     "scenarios": "应用场景",
@@ -173,17 +176,16 @@ def parse_workbook(content: bytes) -> dict:
     return parsed
 
 
-def validate_rows(lib: dict, parsed: dict) -> dict:
-    """合并库 = 库内已有 + 本次已解析行。
-
-    重复检查按"库内 + 本行之前已解析"递增判定,但 error 行的 id 不占用
-    重复集合(必填缺失等错误行的编号不应挡住后续合法同编号行);
-    展台引用必须指向库内已有展台。
+def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
+    """校验待导入行，支持三种模式:
+    - upsert(默认,Excel): 库内已有编号提示更新台账(warning), 批内重复报错(error);
+    - create(PPT 新建): 库内已有或批内重复均报错(error);
+    - enrich(PPT 补充已有): 仅强检 id 存在于库内, 并校验传入文本长度。
     """
-    existing_tech_ids = {t["id"] for t in lib["techs"]}
+    existing_tech_by_id = {t["id"]: t for t in lib["techs"]}
     existing_booth_ids = {b["id"] for b in lib["booths"]}
     departments = set(lib["departments"])
-    merged_tech_ids = set(existing_tech_ids)
+    batch_seen_ids: set[str] = set()
 
     rows = []
     summary = {"ok": 0, "error": 0, "warning": 0}
@@ -193,39 +195,60 @@ def validate_rows(lib: dict, parsed: dict) -> dict:
         row_id += 1
         errors = []
         warnings = []
+        record_id = (data.get("id") or "").strip()
 
-        missing = [
-            CN_BY_FIELD["tech"][field]
-            for field in REQUIRED["tech"]
-            if not data.get(field)
-        ]
-        if missing:
-            errors.append("必填字段缺失: " + "、".join(missing))
+        if mode == "enrich":
+            action = "enrich"
+            if not record_id:
+                errors.append("必填字段缺失: 技术编号")
+            elif record_id not in existing_tech_by_id:
+                errors.append(f"未找到目标技术编号「{record_id}」,请改选已有成果或切换为「新建成果」")
+            errors.extend(_check_field_lengths("tech", data))
+            target = existing_tech_by_id.get(record_id)
+            if target and (target.get("media") or []):
+                warnings.append("该成果已有关联图示,提交后将按本次勾选结果更新图示")
+        else:
+            missing = [
+                CN_BY_FIELD["tech"][field]
+                for field in REQUIRED["tech"]
+                if not data.get(field)
+            ]
+            if missing:
+                errors.append("必填字段缺失: " + "、".join(missing))
 
-        errors.extend(_check_field_lengths("tech", data))
+            errors.extend(_check_field_lengths("tech", data))
 
-        record_id = data.get("id") or ""
-        if record_id and record_id in merged_tech_ids:
-            errors.append(f"编号「{record_id}」与现有库或本批次数据重复")
+            if record_id and record_id in batch_seen_ids:
+                errors.append(f"编号「{record_id}」与本批次数据重复")
+            elif record_id and record_id in existing_tech_by_id:
+                if mode == "create":
+                    errors.append(f"编号「{record_id}」已存在于成果库,如需补充请切换为「补充已有成果」")
+                else:
+                    warnings.append(
+                        f"编号「{record_id}」已存在于成果库,导入后将更新台账字段并保留已关联的 PPT 资料与图片"
+                    )
 
-        booth_ref = data.get("booth_id") or ""
-        if booth_ref and booth_ref not in existing_booth_ids:
-            warnings.append(f"展台编号「{booth_ref}」不在当前展台库中,导入后将自动创建占位展台")
+            action = "update" if (mode == "upsert" and record_id in existing_tech_by_id) else "create"
 
-        department = data.get("department") or ""
-        if department and department not in departments:
-            warnings.append(f"部门「{department}」不在部门字典中,导入后将新增该部门")
+            booth_ref = data.get("booth_id") or ""
+            if booth_ref and booth_ref not in existing_booth_ids:
+                warnings.append(f"展台编号「{booth_ref}」不在当前展台库中,导入后将自动创建占位展台")
+
+            department = data.get("department") or ""
+            if department and department not in departments:
+                warnings.append(f"部门「{department}」不在部门字典中,导入后将新增该部门")
 
         status = "error" if errors else ("warning" if warnings else "ok")
         # 只有能入库的行才占用编号,error 行的 id 不挡后续合法行
-        if record_id and status != "error":
-            merged_tech_ids.add(record_id)
+        if record_id and status != "error" and mode != "enrich":
+            batch_seen_ids.add(record_id)
 
         summary[status] += 1
         rows.append({
             "row_id": row_id,
             "sheet": "tech",
             "status": status,
+            "action": action,
             "errors": errors + warnings,
             "blocking_errors": errors,
             "warnings": warnings,
@@ -249,16 +272,19 @@ def clean_commit_data(sheet: str, data: dict) -> dict:
     return cleaned
 
 
-def check_commit_row(lib: dict, sheet: str, data: dict) -> list[str]:
-    """commit 前的服务端复核:必填、字段长度。
-
-    重复 ID 不在此拦截(由 commit_rows 计入 skipped,防双击语义不变);
-    库中尚未存在的展台编号允许入库,由 commit_rows 自动创建占位展台。
-    """
+def check_commit_row(lib: dict, sheet: str, data: dict, mode: str = "upsert") -> list[str]:
+    """commit 前的服务端复核:必填、目标存在性(enrich)、字段长度。"""
     errors = []
-    for field in REQUIRED[sheet]:
-        if not data.get(field):
-            errors.append("必填字段缺失: " + CN_BY_FIELD[sheet][field])
+    if mode == "enrich":
+        record_id = (data.get("id") or "").strip()
+        if not record_id:
+            errors.append("必填字段缺失: 技术编号")
+        elif record_id not in {t["id"] for t in lib["techs"]}:
+            errors.append(f"未找到目标技术编号「{record_id}」")
+    else:
+        for field in REQUIRED[sheet]:
+            if not data.get(field):
+                errors.append("必填字段缺失: " + CN_BY_FIELD[sheet][field])
     errors.extend(_check_field_lengths(sheet, data))
     return errors
 
@@ -358,7 +384,7 @@ def _build_expert_from_tech(expert_id: str, name: str, tech: dict) -> dict:
 
 
 def _normalize_row(sheet: str, data: dict) -> dict:
-    """模板不含 tags 列,且部分列为选填;入库前统一补默认值,
+    """模板不含 tags/media 列,且部分列为选填;入库前统一补默认值,
     保证 data/ 中的记录始终满足消费方(推荐/对话/前端)的完整 schema。"""
     data = dict(data)
     for field in OPTIONAL_TEXT_FIELDS[sheet]:
@@ -366,16 +392,46 @@ def _normalize_row(sheet: str, data: dict) -> dict:
     if sheet == "tech":
         data.setdefault("tags", [])
         data.setdefault("status", "published")
+        data.setdefault("media", [])
     return data
 
 
-def commit_rows(lib: dict, rows: list[dict]) -> dict:
-    """合并非 error 行;每行 id 提交前再查一次库,重复计入 skipped(防双击)。
+def _sync_side_entities(
+    lib: dict,
+    tech_data: dict,
+    existing_booth_ids: set[str],
+    existing_expert_ids: set[str],
+    existing_expert_keys: set[tuple[str, str]],
+    added: dict,
+) -> None:
+    """同步维护占位展台、第一贡献人专家与部门字典。"""
+    booth_id = tech_data.get("booth_id") or ""
+    if booth_id and booth_id not in existing_booth_ids:
+        lib["booths"].append(_build_placeholder_booth(booth_id, tech_data, lib["booths"]))
+        existing_booth_ids.add(booth_id)
+        added["booths"].append(booth_id)
 
-    若成果引用的展台尚未建档,自动在库内创建带占位坐标的展台条目;
-    若填写了「技术第一贡献人」,自动去重提取为对应展台的驻场专家记录。
-    """
-    existing_ids = {t["id"] for t in lib["techs"]}
+    for name in _split_contributors(tech_data.get("contributor") or ""):
+        key = (name, booth_id)
+        if key not in existing_expert_keys:
+            expert_id = _next_expert_id(existing_expert_ids)
+            lib["experts"].append(_build_expert_from_tech(expert_id, name, tech_data))
+            existing_expert_ids.add(expert_id)
+            existing_expert_keys.add(key)
+            added["experts"].append(name)
+
+    department = tech_data.get("department") or ""
+    if department and department not in lib["departments"]:
+        lib["departments"].append(department)
+        added["departments"].append(department)
+
+
+def commit_rows(lib: dict, rows: list[dict]) -> dict:
+    """按 mode 执行新增 / Excel 台账 Upsert / PPT 补充 Enrich 并原子落库。"""
+    from app.data_store import save_library
+    from app.media_store import cleanup_staging_ids, commit_tech_media
+
+    tech_by_id = {t["id"]: t for t in lib["techs"]}
     existing_booth_ids = {b["id"] for b in lib["booths"]}
     existing_expert_ids = {e["id"] for e in lib["experts"]}
     existing_expert_keys = {
@@ -383,42 +439,88 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
         for e in lib["experts"]
     }
     added = {"techs": 0, "booths": [], "experts": [], "departments": []}
+    updated = {"techs": 0}
     skipped = 0
+    used_staging_ids: set[str] = set()
 
     for row in rows:
         sheet = row["sheet"]
+        mode = row.get("mode") or "upsert"
+        raw_media = row.get("media")
         data = clean_commit_data(sheet, row["data"])
-        record_id = data.get("id") or ""
-        if not record_id or record_id in existing_ids:
+        record_id = (data.get("id") or "").strip()
+        if not record_id:
             skipped += 1
             continue
 
+        existing = tech_by_id.get(record_id)
+
+        if mode == "enrich":
+            if existing is None:
+                skipped += 1
+                continue
+            for field in PPT_DETAIL_FIELDS:
+                if field in data:
+                    existing[field] = data[field]
+            for field in PPT_OVERLAP_FIELDS:
+                if data.get(field):
+                    existing[field] = data[field]
+            existing.setdefault("tags", [])
+            existing.setdefault("status", "published")
+            existing.setdefault("media", [])
+            if raw_media is not None:
+                persisted_media, row_sids = commit_tech_media(
+                    record_id,
+                    raw_media,
+                    existing.get("media") or [],
+                )
+                existing["media"] = persisted_media
+                used_staging_ids.update(row_sids)
+            updated["techs"] += 1
+            continue
+
+        if existing is not None:
+            if mode == "create":
+                skipped += 1
+                continue
+            # upsert: 更新 Excel 台账字段,完整保留已有 PPT 细节、标签与图片
+            for field in EXCEL_TECH_FIELDS:
+                if field != "id" and field in data:
+                    existing[field] = data[field]
+            for field in OPTIONAL_TEXT_FIELDS[sheet]:
+                existing.setdefault(field, "")
+            existing.setdefault("tags", [])
+            existing.setdefault("status", "published")
+            existing.setdefault("media", [])
+            _sync_side_entities(
+                lib,
+                existing,
+                existing_booth_ids,
+                existing_expert_ids,
+                existing_expert_keys,
+                added,
+            )
+            updated["techs"] += 1
+            continue
+
+        # 新增成果 (upsert 新编号 或 create)
         data = _normalize_row(sheet, data)
+        if raw_media is not None:
+            persisted_media, row_sids = commit_tech_media(record_id, raw_media, [])
+            data["media"] = persisted_media
+            used_staging_ids.update(row_sids)
         lib["techs"].append(data)
-        existing_ids.add(record_id)
+        tech_by_id[record_id] = data
         added["techs"] += 1
-
-        booth_id = data.get("booth_id") or ""
-        if booth_id and booth_id not in existing_booth_ids:
-            lib["booths"].append(_build_placeholder_booth(booth_id, data, lib["booths"]))
-            existing_booth_ids.add(booth_id)
-            added["booths"].append(booth_id)
-
-        for name in _split_contributors(data.get("contributor") or ""):
-            key = (name, booth_id)
-            if key not in existing_expert_keys:
-                expert_id = _next_expert_id(existing_expert_ids)
-                lib["experts"].append(_build_expert_from_tech(expert_id, name, data))
-                existing_expert_ids.add(expert_id)
-                existing_expert_keys.add(key)
-                added["experts"].append(name)
-
-        department = data.get("department") or ""
-        if department and department not in lib["departments"]:
-            lib["departments"].append(department)
-            added["departments"].append(department)
-
-    from app.data_store import save_library
+        _sync_side_entities(
+            lib,
+            data,
+            existing_booth_ids,
+            existing_expert_ids,
+            existing_expert_keys,
+            added,
+        )
 
     save_library(lib)
-    return {"added": added, "skipped": skipped}
+    cleanup_staging_ids(used_staging_ids)
+    return {"added": added, "updated": updated, "skipped": skipped}

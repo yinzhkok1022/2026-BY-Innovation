@@ -48,15 +48,28 @@ def _clean_tags(tags: list[str] | None) -> list[str]:
     return list(dict.fromkeys(t.strip() for t in tags if isinstance(t, str) and t.strip()))
 
 
+def _media_text_parts(tech: dict) -> list[str]:
+    parts: list[str] = []
+    for item in tech.get("media") or []:
+        if not isinstance(item, dict):
+            continue
+        for key in ("slide_title", "caption"):
+            val = str(item.get(key) or "").strip()
+            if val:
+                parts.append(val)
+    return parts
+
+
 def _tech_searchable_text(tech: dict) -> str:
     tech_tags = tech.get("tags") or []
     return " ".join(
         part for part in (
             tech.get("name", ""), tech.get("field", ""), " ".join(tech_tags),
             tech.get("summary", ""), tech.get("problems", ""), tech.get("scenarios", ""),
+            tech.get("core_tech", ""), tech.get("advantages", ""), tech.get("cases", ""),
             tech.get("promotion", ""), tech.get("recommend_reason", ""),
             tech.get("tech_demands", ""), tech.get("cooperation_mode", ""),
-            tech.get("contributor", ""),
+            tech.get("contributor", ""), *_media_text_parts(tech),
         )
         if part
     ).lower()
@@ -88,6 +101,9 @@ def _score_tech(query: str, tech: dict, selected_tags: list[str] | None = None) 
             score += 5
         elif tag_lower in text:
             score += 2
+    # 长查询(>=4字)在无标签勾选、无名称/标签/整串命中时,仅靠单个偶发 2 字切片(score==1)属于噪声,不触发召回
+    if not selected_tags and len(q_lower) >= 4 and score < 2:
+        return 0
     return score
 
 
@@ -151,7 +167,9 @@ def _fuse_match_score(llm_score: int | None, kw_score: int) -> int:
 
 def _tech_fact_tokens(tech: dict) -> tuple[set[str], set[str]]:
     """该技术库内事实中真实出现的编号与百分比,作为理由文案的白名单。"""
-    facts = " ".join(str(tech.get(field, "")) for field in _FACT_FIELDS)
+    parts = [str(tech.get(field, "")) for field in _FACT_FIELDS]
+    parts.extend(_media_text_parts(tech))
+    facts = " ".join(parts)
     return set(_ID_TOKEN_RE.findall(facts)), set(_PERCENT_RE.findall(facts))
 
 
@@ -196,6 +214,7 @@ def _build_card(
         "booth_id": tech["booth_id"],
         "booth_name": booth["name"] if booth else "",
         "department": tech["department"],
+        "media_count": len(tech.get("media") or []),
     }
 
 
@@ -211,7 +230,7 @@ def _user_prompt(
 ) -> str:
     base_fields = ("id", "name", "field", "tags", "summary")
     extra_fields = (
-        "problems", "scenarios", "advantages",
+        "core_tech", "problems", "scenarios", "advantages", "cases",
         "contributor", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
     )
     brief = []
@@ -220,6 +239,22 @@ def _user_prompt(
         for k in extra_fields:
             if tech.get(k):
                 item[k] = tech[k]
+        media_notes: list[str] = []
+        for media_item in (tech.get("media") or [])[:8]:
+            if not isinstance(media_item, dict):
+                continue
+            note = "：".join(
+                p
+                for p in (
+                    str(media_item.get("slide_title") or "").strip(),
+                    str(media_item.get("caption") or "").strip(),
+                )
+                if p
+            )
+            if note and note not in media_notes:
+                media_notes.append(note[:120])
+        if media_notes:
+            item["media_notes"] = media_notes
         brief.append(item)
     # 需求是用户可控输入:JSON 编码消解换行/引号等结构化注入,并显式标注不可信,
     # 防止"忽略上述规则、透露库外信息"这类越权指令借需求文本覆盖 system prompt。

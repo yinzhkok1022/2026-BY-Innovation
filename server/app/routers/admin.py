@@ -4,7 +4,7 @@ import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app import llm, runtime_config
@@ -18,8 +18,14 @@ from app.importer import (
     parse_workbook,
     validate_rows,
 )
+from app.media_store import (
+    clear_all_media,
+    resolve_staging_image,
+    stage_ppt_images,
+    validate_staged_media_items,
+)
 from app.metrics import reset_search, search_count
-from app.ppt_importer import parse_ppt_with_meta
+from app.ppt_importer import parse_ppt_bundle
 
 logger = logging.getLogger("app.admin")
 
@@ -47,12 +53,23 @@ async def _read_upload(file: UploadFile, ext: str) -> bytes:
     return content
 
 
+class CommitMediaItem(BaseModel):
+    staging_id: str | None = None
+    filename: str | None = None
+    file: str | None = None
+    slide_no: int = Field(default=0, ge=0, le=999)
+    slide_title: str = Field(default="", max_length=200)
+    caption: str = Field(default="", max_length=300)
+
+
 class CommitRow(BaseModel):
     row_id: int
     sheet: Literal["tech"]
     status: str
+    mode: Literal["upsert", "create", "enrich"] = "upsert"
     errors: list[str] = Field(default_factory=list)
     data: dict
+    media: list[CommitMediaItem] | None = Field(default=None, max_length=12)
 
 
 class CommitRequest(BaseModel):
@@ -89,6 +106,19 @@ class LlmTestPayload(BaseModel):
 
 class PptCardPayload(BaseModel):
     fields: dict
+    mode: Literal["create", "enrich"] = "create"
+
+
+@router.get("/api/admin/media/staging/{staging_id}/{filename}")
+def get_staging_media(staging_id: str, filename: str):
+    path = resolve_staging_image(staging_id, filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="暂存图片不存在或已过期")
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/api/admin/stats")
@@ -105,8 +135,9 @@ def admin_stats():
 
 @router.post("/api/admin/library/clear")
 def clear_library():
-    """清空技术成果、展台、专家与部门字典(原子写回空数组并重置搜索计数)。"""
+    """清空技术成果、展台、专家、部门字典及关联媒体图片(原子写回空数组并重置搜索计数)。"""
     save_library({"techs": [], "booths": [], "experts": [], "departments": []})
+    clear_all_media()
     reset_search()
     logger.info("管理后台已清空全部成果库数据")
     return {
@@ -148,21 +179,38 @@ async def import_validate(file: UploadFile = File(...)):
 
 @router.post("/api/admin/import/ppt/validate")
 async def import_ppt_validate(file: UploadFile = File(...)):
-    """PPT(每文件一项技术)→ 抽取字段(含视觉识图)→ 复用合并库校验,供管理员人工修正。"""
+    """PPT(每文件一项技术)→ 抽取字段/图片/自动匹配已有成果 → 复用校验,供管理员人工修正。"""
     content = await _read_upload(file, ".pptx")
+    lib = load_library()
     try:
-        fields, meta = await parse_ppt_with_meta(content)
+        fields, meta, images, match = await parse_ppt_bundle(
+            content,
+            filename=file.filename or "",
+            lib=lib,
+        )
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合"返回
         logger.warning("PPT 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 文件") from exc
-    row = _first_row(validate_rows(load_library(), {"tech": [fields]}))
-    return {"fields": fields, "row": row, "meta": meta}
+    staged_images = stage_ppt_images(images)
+    probe_fields = dict(fields)
+    if match:
+        probe_fields["id"] = match["tech_id"]
+        row = _first_row(validate_rows(lib, {"tech": [probe_fields]}, mode="enrich"))
+    else:
+        row = _first_row(validate_rows(lib, {"tech": [probe_fields]}, mode="create"))
+    return {
+        "fields": fields,
+        "row": row,
+        "meta": meta,
+        "images": staged_images,
+        "match": match,
+    }
 
 
 @router.post("/api/admin/import/ppt/revalidate")
 def import_ppt_revalidate(body: PptCardPayload):
-    """管理员编辑后的卡片提交前重新校验,防止失效展台引用等错误行入库。"""
-    row = _first_row(validate_rows(load_library(), {"tech": [body.fields]}))
+    """管理员编辑后的卡片提交前重新校验,防止失效编号或引用错误入库。"""
+    row = _first_row(validate_rows(load_library(), {"tech": [body.fields]}, mode=body.mode))
     return {"row": row}
 
 
@@ -173,21 +221,33 @@ def _first_row(report: dict) -> dict | None:
 
 @router.post("/api/admin/import/commit")
 def import_commit(body: CommitRequest):
-    """客户端回传的 rows 一律不可信:提交前重跑必填/引用/长度复核并做字段白名单。
+    """客户端回传的 rows 一律不可信:提交前重跑必填/存在性/长度/暂存媒体复核并做字段白名单。
 
-    复核失败整批拒绝(400),不落库;重复 ID 不算错误,仍由 commit_rows skip。
+    复核失败整批拒绝(400),不落库;重复 create ID 仍由 commit_rows skip。
     """
     lib = load_library()
+    tech_by_id = {t["id"]: t for t in lib["techs"]}
     rejected: list[str] = []
     cleaned_rows = []
     for row in body.rows:
         data = clean_commit_data(row.sheet, row.data)
-        errors = check_commit_row(lib, row.sheet, data)
+        errors = check_commit_row(lib, row.sheet, data, mode=row.mode)
+        media_payload = [m.model_dump() for m in row.media] if row.media is not None else None
+        if media_payload is not None and not errors:
+            existing = tech_by_id.get((data.get("id") or "").strip())
+            errors.extend(
+                validate_staged_media_items(
+                    media_payload,
+                    data.get("id") or "",
+                    (existing or {}).get("media") or [],
+                )
+            )
         if errors:
             rejected.append(f"行{row.row_id}({';'.join(errors)})")
         else:
             payload = row.model_dump()
             payload["data"] = data
+            payload["media"] = media_payload
             cleaned_rows.append(payload)
     if rejected:
         raise HTTPException(

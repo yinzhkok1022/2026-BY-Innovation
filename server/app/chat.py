@@ -68,7 +68,21 @@ def _sanitize_reply(reply: str, lib: dict) -> str:
 def _system_prompt(tech, experts) -> str:
     parts = [_FACT_BOUNDARY]
     if tech:
-        compact_tech = {k: v for k, v in tech.items() if v != ""}
+        compact_tech = {
+            k: v for k, v in tech.items()
+            if k != "media" and v not in ("", None, [])
+        }
+        media_notes = [
+            {
+                "slide_no": item.get("slide_no", 0),
+                "slide_title": item.get("slide_title", ""),
+                "caption": item.get("caption", ""),
+            }
+            for item in (tech.get("media") or [])
+            if isinstance(item, dict) and (item.get("slide_title") or item.get("caption"))
+        ]
+        if media_notes:
+            compact_tech["media_notes"] = media_notes
         parts.append("当前话题的技术资料:\n" + json.dumps(compact_tech, ensure_ascii=False))
         if experts:
             parts.append("该展台可交流的专家:\n" + json.dumps(experts, ensure_ascii=False))

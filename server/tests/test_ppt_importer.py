@@ -98,15 +98,24 @@ async def test_rule_extract_maps_buckets():
 
 
 async def test_validate_ppt_endpoint(client, isolated_lib, admin_headers):
-    content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])
+    content = build_pptx([{"title": "全新量子导航原型", "texts": ["质量控制部"]}])
     r = await upload_ppt(client, content, admin_headers)
     assert r.status_code == 200
     body = r.json()
-    assert body["fields"]["name"] == "AI视觉质检"
+    assert body["fields"]["name"] == "全新量子导航原型"
     assert body["fields"]["department"] == "质量控制部"
+    assert body["match"] is None
     assert body["row"]["status"] == "error"
     errors = ";".join(body["row"]["errors"])
     assert "技术编号" in errors and "展台编号" in errors
+
+    matched_content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])
+    r2 = await upload_ppt(client, matched_content, admin_headers)
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert b2["match"]["tech_id"] == "T002"
+    assert b2["row"]["action"] == "enrich"
+    assert b2["row"]["status"] == "ok"
 
 
 async def test_validate_ppt_skips_llm_in_mock(client, isolated_lib, admin_headers, monkeypatch):
@@ -366,4 +375,169 @@ async def test_complete_json_multimodal_retries_without_json_mode(monkeypatch):
     assert len(payloads) == 2
     assert payloads[0].get("response_format") == {"type": "json_object"}
     assert "response_format" not in payloads[1]
+
+
+def test_match_existing_tech_by_id_name_and_none():
+    from app.ppt_importer import match_existing_tech
+
+    lib = {
+        "techs": [
+            {"id": "T001", "name": "自适应协作机器人系统", "department": "智能制造部", "booth_id": "A12"},
+            {"id": "T002", "name": "AI视觉质检解决方案", "department": "质量控制部", "booth_id": "B03"},
+        ]
+    }
+    m_id = match_existing_tech(lib, filename="T001_汇报材料.pptx", extracted_name="无关标题")
+    assert m_id is not None
+    assert m_id["tech_id"] == "T001"
+    assert m_id["confidence"] == "high"
+    assert m_id["reason"] == "按编号精确匹配"
+
+    m_name = match_existing_tech(
+        lib,
+        filename="汇报.pptx",
+        extracted_name="AI视觉质检解决方案",
+        extracted_dept="质量控制部",
+    )
+    assert m_name is not None
+    assert m_name["tech_id"] == "T002"
+    assert m_name["reason"] == "按成果名称匹配"
+
+    assert match_existing_tech(lib, filename="全新项目.pptx", extracted_name="量子通信导航系统") is None
+
+
+async def test_parse_ppt_vision_extracts_image_captions(tmp_path, monkeypatch):
+    from app import ppt_importer
+    from app.config import settings
+
+    monkeypatch.setenv("INNOVATION_LLM_CONFIG_FILE", str(tmp_path / "llm.json"))
+    monkeypatch.setattr(settings, "mock_ai", False)
+    monkeypatch.setattr(settings, "llm_base_url", "https://main.example.com/v1")
+    monkeypatch.setattr(settings, "llm_api_key", "sk-main")
+    monkeypatch.setattr(settings, "llm_model", "deepseek-chat")
+    monkeypatch.setattr(settings, "vision_base_url", "https://vision.example.com/v1")
+    monkeypatch.setattr(settings, "vision_api_key", "sk-vision")
+    monkeypatch.setattr(settings, "vision_model", "qwen-vl-max")
+
+    async def fake_complete_json(system, user, mock, **kwargs):
+        return {
+            "name": "多模态质检平台",
+            "image_captions": {"1": "端边云视觉检测架构图，延迟 <15ms"},
+        }
+
+    monkeypatch.setattr(ppt_importer, "complete_json", fake_complete_json)
+    content = _build_pptx_with_media([
+        {"title": "架构设计", "texts": ["质量控制部"], "images": [_make_png(500, 320, (30, 60, 90))]},
+    ])
+    _, meta, images, _ = await ppt_importer.parse_ppt_bundle(content, filename="demo.pptx")
+    assert meta["mode"] == "vision_llm"
+    assert len(images) == 1
+    assert images[0]["caption"] == "端边云视觉检测架构图，延迟 <15ms"
+
+
+async def test_ppt_enrich_media_commit_replace_and_clear(client, isolated_lib, admin_headers):
+    """PPT 补充已有成果全链路:识别匹配 → 暂存预览 → 剔除杂图与改图注 → enrich 落盘 → 替换旧图 → clear 清理。"""
+    from app.data_store import get_tech
+
+    # 1. 上传含两张有效图的 PPT，文件名命中 T001
+    img1 = _make_png(400, 300, (10, 100, 200))
+    img2 = _make_png(420, 310, (200, 80, 20))
+    content = _build_pptx_with_media([
+        {"title": "自适应协作机器人系统", "texts": ["智能制造部"]},
+        {"title": "系统架构", "texts": ["端边云协同架构"], "images": [img1]},
+        {"title": "产线实拍", "texts": ["装配现场"], "images": [img2]},
+    ])
+    val_resp = await upload_ppt(client, content, admin_headers, filename="T001_协作机器人.pptx")
+    assert val_resp.status_code == 200, val_resp.text
+    val = val_resp.json()
+    assert val["match"]["tech_id"] == "T001"
+    assert val["row"]["action"] == "enrich"
+    assert val["row"]["status"] == "ok"
+    assert len(val["images"]) == 2
+
+    # 2. 暂存图片预览路由可读，路径穿越返 404
+    from app.media_store import resolve_staging_image, resolve_tech_media
+
+    preview = await client.get(val["images"][0]["preview_url"], headers=admin_headers)
+    assert preview.status_code == 200
+    assert preview.headers["content-type"].startswith("image/jpeg")
+    bad_staging = await client.get("/api/admin/media/staging/%2e%2e/secrets.jpg", headers=admin_headers)
+    assert bad_staging.status_code == 404
+    assert resolve_staging_image("..", "secrets.jpg") is None
+    assert resolve_tech_media("_staging", "secrets.jpg") is None
+
+    # 3. 仅保留第一张图并修改图注，以 enrich 模式提交
+    kept = dict(val["images"][0])
+    kept["caption"] = "核心力控架构图（人工校对）"
+    commit_row = {
+        "row_id": 1,
+        "sheet": "tech",
+        "status": "ok",
+        "mode": "enrich",
+        "errors": [],
+        "data": {
+            "id": "T001",
+            "name": "PPT覆盖名称应被忽略",
+            "booth_id": "Z99",
+            "core_tech": "七自由度自适应力控算法",
+            "cases": "已在电子装配车间试点，节拍提升 20%",
+        },
+        "media": [{
+            "staging_id": kept["staging_id"],
+            "filename": kept["filename"],
+            "slide_no": kept["slide_no"],
+            "slide_title": kept["slide_title"],
+            "caption": kept["caption"],
+        }],
+    }
+    commit_resp = await client.post("/api/admin/import/commit", json={"rows": [commit_row]}, headers=admin_headers)
+    assert commit_resp.status_code == 200, commit_resp.text
+    assert commit_resp.json()["updated"]["techs"] == 1
+
+    # 4. 校验库内 Excel 主台账未被覆盖，PPT 细节与图片成功写入，公开接口可读
+    t001 = get_tech(load_library(), "T001")
+    assert t001["name"] == "自适应协作机器人系统"
+    assert t001["booth_id"] == "A12"
+    assert t001["core_tech"] == "七自由度自适应力控算法"
+    assert len(t001["media"]) == 1
+    assert t001["media"][0]["caption"] == "核心力控架构图（人工校对）"
+    old_file = isolated_lib / "media" / t001["media"][0]["file"]
+    assert old_file.is_file()
+
+    public_img = await client.get(t001["media"][0]["url"])
+    assert public_img.status_code == 200
+    assert (await client.get("/api/media/_staging/y.jpg")).status_code == 404
+
+    # 5. 重传新版 PPT 替换旧图，旧文件应被磁盘清理
+    img3 = _make_png(440, 320, (50, 180, 90))
+    content_v2 = _build_pptx_with_media([
+        {"title": "自适应协作机器人系统", "texts": ["智能制造部"]},
+        {"title": "新版架构", "texts": ["新一代控制器"], "images": [img3]},
+    ])
+    val2 = (await upload_ppt(client, content_v2, admin_headers, filename="T001_v2.pptx")).json()
+    commit_row2 = {
+        "row_id": 1,
+        "sheet": "tech",
+        "status": "ok",
+        "mode": "enrich",
+        "errors": [],
+        "data": {"id": "T001", "core_tech": "新版力控算法V2"},
+        "media": [{
+            "staging_id": val2["images"][0]["staging_id"],
+            "filename": val2["images"][0]["filename"],
+            "slide_no": val2["images"][0]["slide_no"],
+            "slide_title": val2["images"][0]["slide_title"],
+            "caption": "新版架构图",
+        }],
+    }
+    r2 = await client.post("/api/admin/import/commit", json={"rows": [commit_row2]}, headers=admin_headers)
+    assert r2.status_code == 200
+    assert not old_file.exists()
+    t001_v2 = get_tech(load_library(), "T001")
+    assert len(t001_v2["media"]) == 1
+    assert (isolated_lib / "media" / t001_v2["media"][0]["file"]).is_file()
+
+    # 6. 清空成果库应同步清理 media/ 目录
+    clr = await client.post("/api/admin/library/clear", headers=admin_headers)
+    assert clr.status_code == 200
+    assert not (isolated_lib / "media").exists()
 

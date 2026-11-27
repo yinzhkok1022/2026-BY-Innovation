@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -13,6 +13,7 @@ export default function globalSetup() {
   const seedDir = resolve(__dirname, '../../server/tests/fixtures/seed_data')
   const targetDir = resolve(__dirname, '../../server/.e2e-data')
   mkdirSync(targetDir, { recursive: true })
+  rmSync(resolve(targetDir, 'media'), { recursive: true, force: true })
   for (const name of ['techs.json', 'booths.json', 'experts.json', 'departments.json']) {
     copyFileSync(resolve(seedDir, name), resolve(targetDir, name))
   }

@@ -4,6 +4,7 @@ import { fetchTech } from '../api'
 import { useChat } from '../stores/chat'
 import { domainVisual } from '../utils/matchQuery'
 import AppIcon from './AppIcon.vue'
+import TechMediaGallery from './TechMediaGallery.vue'
 
 const props = defineProps({
   techId: { type: String, default: '' },
@@ -219,6 +220,8 @@ function openChatPanel() {
                   </h3>
                   <p>{{ tech.cases }}</p>
                 </section>
+
+                <TechMediaGallery :media="tech.media || []" />
 
                 <section v-if="hasPromotion" class="info-card">
                   <h3>

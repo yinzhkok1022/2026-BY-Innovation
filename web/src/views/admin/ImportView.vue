@@ -25,6 +25,13 @@ const newBooths = computed(() => {
     .filter(Boolean)
   return [...new Set(ids)]
 })
+const updatedTechIds = computed(() => {
+  const ids = rows.value
+    .filter((row) => row.action === 'update' || row.errors?.some((e) => e.includes('将更新台账字段')))
+    .map((row) => row.data?.id)
+    .filter(Boolean)
+  return [...new Set(ids)]
+})
 
 async function onDownloadTemplate() {
   const blob = await downloadTemplate()
@@ -129,6 +136,19 @@ function rowClass({ row }) {
       </el-alert>
 
       <el-alert
+        v-if="updatedTechIds.length"
+        type="info"
+        :closable="false"
+        show-icon
+        class="import-page__dept-alert"
+      >
+        以下编号已存在于成果库，导入后将更新台账字段并无损保留已关联的 PPT 资料与图示:
+        <el-tag v-for="id in updatedTechIds" :key="id" size="small" class="import-page__dept-tag">
+          {{ id }}
+        </el-tag>
+      </el-alert>
+
+      <el-alert
         v-if="newBooths.length"
         type="warning"
         :closable="false"
@@ -185,6 +205,9 @@ function rowClass({ row }) {
         <template #extra>
           <div class="import-page__result">
             <p>新增技术成果 {{ commitResult.added.techs }} 项</p>
+            <p v-if="commitResult.updated?.techs">
+              更新已有技术成果 {{ commitResult.updated.techs }} 项（已保留关联 PPT 资料与图示）
+            </p>
             <p v-if="commitResult.added.booths?.length">
               自动创建占位展台:{{ commitResult.added.booths.join('、') }}
             </p>

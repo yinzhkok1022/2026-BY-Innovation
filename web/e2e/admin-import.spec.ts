@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   API_BASE,
+  DATA_DIR,
   SEED_DATA_DIR,
   adminLogin,
   backupData,
@@ -97,7 +98,7 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await expect(tableRows).toHaveCount(2)
     await expect(tableRows.nth(0)).toContainText('必填字段缺失: 技术简介')
     await expect(tableRows.nth(0)).toContainText('展台编号「X00」不在当前展台库中')
-    await expect(tableRows.nth(1)).toContainText('编号「T001」与现有库或本批次数据重复')
+    await expect(tableRows.nth(1)).toContainText('编号「T001」已存在于成果库,导入后将更新台账字段')
     await expect(page.getByRole('button', { name: '确认导入' })).toBeDisabled()
   })
 
@@ -138,5 +139,62 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await expect(page.getByText('高速光子探测、轻量级密钥管理')).toBeVisible()
     await expect(page.locator('.booth-box__name')).toContainText('智能制造展台')
     await expect(page.getByText('赵助理')).toHaveCount(0)
+  })
+
+  test('Excel 重复编号 Upsert 更新台账并无损保留已关联 PPT 细节与图示', async ({ page }) => {
+    // 1. 先通过 PPT 为 T001 补充细节与图片
+    await page.goto('/admin/import/ppt')
+    await page.setInputFiles('.ppt-import-page input[type="file"]', {
+      name: 'T001_协作机器人.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      buffer: readFileSync(resolve(__dirname, 'fixtures/ppt-enrich-t001.pptx')),
+    })
+    await expect(page.locator('.ppt-card')).toHaveCount(1)
+    await page.getByRole('button', { name: '确认导入 1 项' }).click()
+    await expect(page.locator('.ppt-import-page__result')).toContainText('补充/更新技术成果 1 项')
+
+    // 2. 再通过 Excel 导入同一编号 T001 的更新台账
+    await page.goto(IMPORT_PAGE)
+    await uploadExcel(page, resolve(__dirname, 'fixtures/upsert-t001.xlsx'), 'upsert-t001.xlsx')
+    await expect(page.getByText('以下编号已存在于成果库')).toBeVisible()
+    await expect(page.locator('.el-table__row').first()).toContainText('T001')
+    const confirmBtn = page.getByRole('button', { name: '确认导入' })
+    await expect(confirmBtn).toBeEnabled()
+    await confirmBtn.click()
+    await expect(page.locator('.import-page__result')).toContainText('更新已有技术成果 1 项')
+
+    // 3. 验证前台详情页:Excel 台账字段已更新,且此前 PPT 细节与 2 张图示完整保留
+    await page.goto('/tech/T001')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('自适应协作机器人系统Pro')
+    await expect(page.locator('.tech-detail__contributor')).toContainText('陈总工')
+    await expect(page.locator('.booth-box__no')).toContainText('B03')
+    await expect(page.getByText('七自由度自适应力控与端边云推理算法')).toBeVisible()
+    await expect(page.getByTestId('tech-media-gallery')).toContainText('共 2 张')
+  })
+
+  test('管理后台一键清空全部数据同步清理媒体目录并支持退出登录', async ({ page }) => {
+    // 先导入 PPT 图片确保 media 目录存在
+    await page.goto('/admin/import/ppt')
+    await page.setInputFiles('.ppt-import-page input[type="file"]', {
+      name: 'T001_协作机器人.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      buffer: readFileSync(resolve(__dirname, 'fixtures/ppt-enrich-t001.pptx')),
+    })
+    await page.getByRole('button', { name: '确认导入 1 项' }).click()
+    await expect(page.locator('.ppt-import-page__result')).toContainText('补充/更新技术成果 1 项')
+    expect(existsSync(resolve(DATA_DIR, 'media'))).toBe(true)
+
+    await page.goto('/admin')
+    await page.getByTestId('clear-library-btn').click()
+    await page.locator('.el-message-box').getByRole('button', { name: '确认清空' }).click()
+    await expect(page.locator('.el-message')).toContainText('已清空全部数据')
+    await expect(page.locator('.stat-card__value')).toHaveText(['0', '0', '0', '0', '0'])
+    expect(existsSync(resolve(DATA_DIR, 'media'))).toBe(false)
+
+    // 退出登录后再访问管理页被拦截回登录页
+    await page.getByText('退出登录').click()
+    await page.waitForURL(/\/login/)
+    await page.goto('/admin')
+    await page.waitForURL(/\/login/)
   })
 })

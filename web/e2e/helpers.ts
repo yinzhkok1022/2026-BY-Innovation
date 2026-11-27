@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page } from '@playwright/test'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -47,7 +47,7 @@ const SEED_DATA_DIR = resolve(__dirname, '../../server/tests/fixtures/seed_data'
 const DATA_DIR = resolve(__dirname, '../../server/.e2e-data')
 const DATA_FILES = ['techs.json', 'booths.json', 'experts.json', 'departments.json'] as const
 
-export { SEED_DATA_DIR }
+export { DATA_DIR, SEED_DATA_DIR }
 
 export function backupData(): Record<string, string> {
   const snapshot: Record<string, string> = {}
@@ -58,6 +58,7 @@ export function backupData(): Record<string, string> {
 }
 
 export function restoreData(snapshot: Record<string, string>) {
+  rmSync(resolve(DATA_DIR, 'media'), { recursive: true, force: true })
   for (const file of DATA_FILES) {
     writeFileSync(resolve(DATA_DIR, file), snapshot[file])
   }

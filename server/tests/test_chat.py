@@ -95,3 +95,32 @@ async def test_chat_handles_excel_imported_tech_fields():
     assert "林工" in prompt
     assert '"scenarios"' not in prompt
 
+
+async def test_chat_prompt_includes_media_notes_without_internal_paths():
+    """对话上下文应包含图注信息供回答参考,且不泄露内部 file/url 路径。"""
+    from app.chat import _system_prompt
+
+    tech = {
+        "id": "T001",
+        "name": "自适应协作机器人系统",
+        "department": "智能制造部",
+        "field": "人工智能",
+        "summary": "柔性装配机器人。",
+        "booth_id": "A12",
+        "media": [
+            {
+                "id": "img-1",
+                "file": "T001/1_secret.jpg",
+                "url": "/api/media/T001/1_secret.jpg",
+                "slide_no": 4,
+                "slide_title": "力控安全架构",
+                "caption": "双编码器实时碰撞检测响应 <5ms",
+            }
+        ],
+    }
+    prompt = _system_prompt(tech, [])
+    assert "力控安全架构" in prompt
+    assert "双编码器实时碰撞检测响应 <5ms" in prompt
+    assert "1_secret.jpg" not in prompt
+    assert "/api/media/" not in prompt
+

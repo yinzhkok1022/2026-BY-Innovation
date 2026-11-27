@@ -80,6 +80,10 @@ function openDetail() {
         <div class="match-card__meta">
           <span class="match-card__dept">{{ card.department }}</span>
           <span v-if="card.booth_id" class="match-card__booth">展台 {{ card.booth_id }}</span>
+          <span v-if="Number(card.media_count) > 0" class="match-card__media">
+            <AppIcon name="image" :size="12" />
+            <span>含 {{ card.media_count }} 张图示</span>
+          </span>
         </div>
       </div>
 
@@ -262,6 +266,19 @@ function openDetail() {
   border-radius: 999px;
   background: rgba(8, 145, 178, 0.24);
   border: 1px solid rgba(34, 211, 238, 0.36);
+}
+
+.match-card__media {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ddd6fe;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.24);
+  border: 1px solid rgba(167, 139, 250, 0.36);
 }
 
 .match-card__summary {

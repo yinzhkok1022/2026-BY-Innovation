@@ -164,9 +164,18 @@ async def test_validate_error_row_id_does_not_block_valid_row(client, admin_head
 
 
 async def test_validate_flags_existing_library_id(client, admin_headers):
-    content = build_workbook(tech_rows=[make_tech_row(技术编号="T001")])
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T001"),
+        make_tech_row(技术编号="T021"),
+        make_tech_row(技术编号="T021"),
+    ])
     body = (await upload(client, content, headers=admin_headers)).json()
-    assert body["rows"][0]["status"] == "error"
+    assert body["rows"][0]["status"] == "warning"
+    assert body["rows"][0]["action"] == "update"
+    assert "更新台账字段" in ";".join(body["rows"][0]["warnings"])
+    assert body["rows"][1]["status"] == "ok"
+    assert body["rows"][1]["action"] == "create"
+    assert body["rows"][2]["status"] == "error"
 
 
 async def test_commit_merges_and_new_department(client, isolated_lib, admin_headers):
@@ -185,10 +194,50 @@ async def test_commit_merges_and_new_department(client, isolated_lib, admin_head
     assert "未来技术部" in lib["departments"]
 
 
-async def test_commit_skips_duplicate_ids(client, isolated_lib, admin_headers):
-    content = build_workbook(tech_rows=[make_tech_row()])
+async def test_commit_upsert_updates_existing_and_preserves_ppt_fields(client, isolated_lib, admin_headers):
+    """Excel upsert 重复提交已有编号时更新台账字段,并无损保留已关联的 PPT 细节与图示。"""
+    lib_before = load_library()
+    t001 = get_tech(lib_before, "T001")
+    t001["media"] = [{
+        "id": "img-1",
+        "file": "T001/1_demo.jpg",
+        "url": "/api/media/T001/1_demo.jpg",
+        "slide_no": 2,
+        "slide_title": "架构图",
+        "caption": "端边云协作架构",
+    }]
+    from app.data_store import save_library
+    save_library(lib_before)
+
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T001", 展台编号="B03", 技术第一贡献人="李新工", 标题="自适应协作机器人系统V2"),
+    ])
     validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
+    r = await client.post("/api/admin/import/commit",
+                          json={"rows": ok_rows}, headers=admin_headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["added"]["techs"] == 0
+    assert body["updated"]["techs"] == 1
+    assert body["skipped"] == 0
+
+    updated = get_tech(load_library(), "T001")
+    assert updated["name"] == "自适应协作机器人系统V2"
+    assert updated["booth_id"] == "B03"
+    assert updated["contributor"] == "李新工"
+    assert updated["core_tech"] == "协作控制算法"
+    assert updated["scenarios"]
+    assert updated["advantages"]
+    assert updated["cases"]
+    assert updated["media"][0]["caption"] == "端边云协作架构"
+
+
+async def test_commit_create_mode_skips_duplicate_ids(client, isolated_lib, admin_headers):
+    """create 模式下重复提交同一新编号时计入 skipped(防双击)。"""
+    content = build_workbook(tech_rows=[make_tech_row()])
+    validate_body = (await upload(client, content, headers=admin_headers)).json()
+    ok_rows = [{**row, "mode": "create"} for row in validate_body["rows"] if row["status"] != "error"]
     first = await client.post("/api/admin/import/commit",
                               json={"rows": ok_rows}, headers=admin_headers)
     assert first.json()["added"]["techs"] == 1

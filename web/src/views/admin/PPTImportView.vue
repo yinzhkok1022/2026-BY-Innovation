@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { commitImport, revalidatePptCard, validatePpt } from '../../api/admin'
-import { fetchBooths } from '../../api'
+import { fetchBooths, fetchTechs } from '../../api'
 import AppIcon from '../../components/AppIcon.vue'
 
 // 与 importer.py REQUIRED['tech'] 一致的必填字段(中文提示名)
@@ -15,16 +15,23 @@ const REQUIRED_FIELDS = [
   ['booth_id', '展台编号'],
 ]
 
+const PPT_DETAIL_KEYS = ['core_tech', 'scenarios', 'advantages', 'cases']
+
 const cards = ref([])
 const booths = ref([])
+const techs = ref([])
 const uploading = ref(false)
 const committing = ref(false)
 const commitResult = ref(null)
 
+const techById = computed(() => Object.fromEntries(techs.value.map((t) => [t.id, t])))
 const validCards = computed(() => cards.value.filter(cardValid))
 
+function targetTech(card) {
+  return card.mode === 'enrich' ? techById.value[card.targetTechId] || null : null
+}
+
 function applyServerValidation(card, row) {
-  // blocking_errors / warnings 分离后,新增部门或新展台占位仅作提示,不再阻塞导入
   card.serverErrors = Array.isArray(row?.blocking_errors)
     ? row.blocking_errors
     : (row?.status === 'error' ? (row.errors || []) : [])
@@ -34,17 +41,24 @@ function applyServerValidation(card, row) {
 }
 
 function cardErrors(card) {
-  const missing = REQUIRED_FIELDS.filter(([key]) => !String(card.fields[key] || '').trim())
-    .map(([, label]) => label)
   const localErrors = []
-  if (missing.length) {
-    localErrors.push(`必填字段缺失: ${missing.join('、')}`)
-  }
   const id = String(card.fields.id || '').trim()
+
+  if (card.mode === 'enrich') {
+    if (!id) {
+      localErrors.push('请选择要补充的已有技术成果')
+    }
+  } else {
+    const missing = REQUIRED_FIELDS.filter(([key]) => !String(card.fields[key] || '').trim())
+      .map(([, label]) => label)
+    if (missing.length) {
+      localErrors.push(`必填字段缺失: ${missing.join('、')}`)
+    }
+  }
+
   if (id && cards.value.filter((c) => String(c.fields.id || '').trim() === id).length > 1) {
     localErrors.push(`编号「${id}」与本批次其他卡片重复`)
   }
-  // 服务端返回的“必填字段缺失”已在上面按当前表单实时计算,避免未完成防抖时残留旧提示
   const serverBlocking = (card.serverErrors || []).filter(
     (msg) => !msg.startsWith('必填字段缺失'),
   )
@@ -61,14 +75,25 @@ function cancelCardRevalidate(card) {
   card._seq += 1
 }
 
+async function runRevalidateNow(card) {
+  cancelCardRevalidate(card)
+  const seq = card._seq
+  try {
+    const { row } = await revalidatePptCard(card.fields, card.mode)
+    if (card._seq !== seq) return
+    applyServerValidation(card, row)
+  } catch {
+    // 不打断编辑,确认导入时再次强校验
+  }
+}
+
 function onCardEdit(card) {
-  // 字段修改后立即清除旧的服务端阻塞错误(如旧的重复编号提示),并防抖向服务端重新校验
   card.serverErrors = []
   cancelCardRevalidate(card)
   const seq = card._seq
   card._timer = setTimeout(async () => {
     try {
-      const { row } = await revalidatePptCard(card.fields)
+      const { row } = await revalidatePptCard(card.fields, card.mode)
       if (card._seq !== seq) return
       applyServerValidation(card, row)
     } catch {
@@ -77,18 +102,95 @@ function onCardEdit(card) {
   }, 250)
 }
 
+function applyTargetTech(card, techId) {
+  card.targetTechId = techId || ''
+  const target = techById.value[card.targetTechId] || null
+  if (!target) {
+    card.fields.id = ''
+    return
+  }
+  card.fields.id = target.id
+  card.fields.name = target.name || card.pptFields.name || ''
+  card.fields.department = target.department || card.pptFields.department || ''
+  card.fields.field = target.field || card.pptFields.field || ''
+  card.fields.booth_id = target.booth_id || card.pptFields.booth_id || ''
+  card.fields.contributor = target.contributor || card.pptFields.contributor || ''
+  card.fields.summary = target.summary || card.pptFields.summary || ''
+  card.fields.problems = target.problems || card.pptFields.problems || ''
+  for (const key of PPT_DETAIL_KEYS) {
+    card.fields[key] = card.pptFields[key] || target[key] || ''
+  }
+  card.keepExistingMedia = card.images.length === 0
+}
+
+function onModeChange(card, newMode) {
+  card.mode = newMode
+  card.serverErrors = []
+  card.serverWarnings = []
+  if (newMode === 'enrich') {
+    const fallbackId = card.targetTechId || card.match?.tech_id || ''
+    applyTargetTech(card, fallbackId)
+  } else {
+    const prevTargetId = card.targetTechId
+    card.fields = { ...card.pptFields }
+    if (prevTargetId && card.fields.id === prevTargetId) {
+      card.fields.id = ''
+    }
+    card.keepExistingMedia = false
+  }
+  runRevalidateNow(card)
+}
+
+function onTargetChange(card, techId) {
+  applyTargetTech(card, techId)
+  runRevalidateNow(card)
+}
+
+function adoptPptField(card, key) {
+  if (!card.pptFields[key]) return
+  card.fields[key] = card.pptFields[key]
+  onCardEdit(card)
+}
+
+function showPptDraft(card, key) {
+  if (card.mode !== 'enrich') return false
+  const draft = String(card.pptFields?.[key] || '').trim()
+  if (!draft) return false
+  return draft !== String(card.fields?.[key] || '').trim()
+}
+
 async function doUpload({ file }) {
   uploading.value = true
+  commitResult.value = null
   try {
     const result = await validatePpt(file)
+    const match = result.match || null
+    const hasMatchInLib = Boolean(match && techById.value[match.tech_id])
+    const initialMode = match ? 'enrich' : 'create'
+    const pptFields = { ...result.fields }
+    const images = (result.images || []).map((img) => ({
+      ...img,
+      selected: true,
+    }))
     const card = {
       fileName: file.name,
-      fields: result.fields,
+      mode: initialMode,
+      targetTechId: match?.tech_id || '',
+      match,
+      pptFields,
+      fields: { ...pptFields },
+      images,
+      keepExistingMedia: images.length === 0,
       serverErrors: [],
       serverWarnings: [],
       meta: result.meta || null,
       _timer: null,
       _seq: 0,
+    }
+    if (initialMode === 'enrich' && hasMatchInLib) {
+      applyTargetTech(card, match.tech_id)
+    } else if (initialMode === 'enrich' && match) {
+      card.fields.id = match.tech_id
     }
     applyServerValidation(card, result.row)
     cards.value.push(card)
@@ -105,7 +207,7 @@ function visionBadge(meta) {
     return { type: 'success', text: `视觉识图 · 已解析 ${meta.image_count} 张图` }
   }
   if (meta.image_count > 0 && meta.mode === 'mock_rule') {
-    return { type: 'info', text: `离线规则 · 含 ${meta.image_count} 张图未识图` }
+    return { type: 'info', text: `离线规则 · 含 ${meta.image_count} 张图` }
   }
   if (meta.image_count > 0) {
     const hint = meta.vision_configured ? '视觉模型异常已回落文本' : '未配视觉模型,仅解析文本'
@@ -127,16 +229,30 @@ function removeCard(index) {
   if (removed) cancelCardRevalidate(removed)
 }
 
+function buildMediaPayload(card) {
+  if (card.mode === 'enrich' && card.keepExistingMedia) {
+    return null
+  }
+  return card.images
+    .filter((img) => img.selected)
+    .map((img) => ({
+      staging_id: img.staging_id,
+      filename: img.filename,
+      slide_no: img.slide_no || 0,
+      slide_title: img.slide_title || '',
+      caption: img.caption || '',
+    }))
+}
+
 async function onCommit() {
   committing.value = true
   try {
     for (const card of cards.value) {
       cancelCardRevalidate(card)
     }
-    // 提交前逐卡走服务端重校验:编辑可能仍指向不存在的展台或重复编号,不得写穿
     const results = await Promise.all(
       validCards.value.map(async (card) => {
-        const { row } = await revalidatePptCard(card.fields)
+        const { row } = await revalidatePptCard(card.fields, card.mode)
         return { card, row }
       }),
     )
@@ -152,11 +268,17 @@ async function onCommit() {
       row_id: index + 1,
       sheet: 'tech',
       status: 'ok',
+      mode: card.mode,
       errors: [],
       data: { ...card.fields },
+      media: buildMediaPayload(card),
     }))
     commitResult.value = await commitImport(rows)
-    booths.value = await fetchBooths()
+    const committedSet = new Set(committable.map(({ card }) => card))
+    cards.value = cards.value.filter((c) => !committedSet.has(c))
+    const [latestBooths, latestTechs] = await Promise.all([fetchBooths(), fetchTechs()])
+    booths.value = latestBooths
+    techs.value = latestTechs
     ElMessage.success('知识库已更新,前台即可搜索到新成果')
   } catch (err) {
     ElMessage.error(err.message || '导入失败')
@@ -166,7 +288,9 @@ async function onCommit() {
 }
 
 onMounted(async () => {
-  booths.value = await fetchBooths()
+  const [boothList, techList] = await Promise.all([fetchBooths(), fetchTechs()])
+  booths.value = boothList
+  techs.value = techList
 })
 
 onBeforeUnmount(() => {
@@ -179,7 +303,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="ppt-import-page">
     <header class="admin-header">
-      <h1>PPT 导入</h1>
+      <h1>PPT 导入 · 富媒体补充与新建</h1>
       <div class="admin-header__links">
         <router-link to="/admin/llm" class="admin-header__link">大模型/视觉配置</router-link>
         <router-link to="/admin/import" class="admin-header__link">Excel 导入</router-link>
@@ -188,7 +312,7 @@ onBeforeUnmount(() => {
     </header>
 
     <el-card shadow="never" class="ppt-import-step">
-      <template #header>① 上传 PPT(每个 .pptx 文件对应一项技术成果,可多选)</template>
+      <template #header>① 上传 PPT(每个 .pptx 文件对应一项技术成果,可批量拖入)</template>
       <el-upload
         drag
         multiple
@@ -200,14 +324,14 @@ onBeforeUnmount(() => {
           <AppIcon name="file" :size="36" />
         </div>
         <div class="el-upload__text">
-          拖拽文件到此处,或<em>点击选择 .pptx 文件</em>({{ uploading ? '解析中…' : '抽取为预填值' }})
+          拖拽文件到此处,或<em>点击选择 .pptx 文件</em>({{ uploading ? '解析中…' : '自动匹配已有成果并提取图示' }})
         </div>
       </el-upload>
     </el-card>
 
     <el-card v-if="cards.length" shadow="never" class="ppt-import-step">
       <template #header>
-        ② 逐卡确认字段(抽取结果为预填值,请人工修正;技术编号与展台编号必须补填)
+        ② 确认关联目标、文字细节与展示图示(已有成果保留 Excel 台账,仅补充技术细节与图片)
       </template>
 
       <div v-for="(card, index) in cards" :key="card.fileName + index" class="ppt-card">
@@ -224,8 +348,56 @@ onBeforeUnmount(() => {
           >
             {{ visionBadge(card.meta).text }}
           </el-tag>
-          <el-button link type="danger" size="small" @click="removeCard(index)">移除</el-button>
+          <el-tag
+            v-if="card.match && card.mode === 'enrich'"
+            type="success"
+            size="small"
+            effect="light"
+          >
+            自动关联 · {{ card.match.reason }}
+          </el-tag>
+          <el-button link type="danger" size="small" class="ppt-card__remove" @click="removeCard(index)">
+            移除
+          </el-button>
         </div>
+
+        <div class="ppt-card__mode-bar">
+          <el-radio-group
+            :model-value="card.mode"
+            size="small"
+            @update:model-value="(val) => onModeChange(card, val)"
+          >
+            <el-radio-button value="enrich">补充已有成果</el-radio-button>
+            <el-radio-button value="create">新建成果</el-radio-button>
+          </el-radio-group>
+
+          <el-select
+            v-if="card.mode === 'enrich'"
+            :model-value="card.targetTechId"
+            filterable
+            placeholder="选择要补充的已有技术成果"
+            class="ppt-card__target-select"
+            size="small"
+            @change="(val) => onTargetChange(card, val)"
+          >
+            <el-option
+              v-for="t in techs"
+              :key="t.id"
+              :label="`${t.id} · ${t.name}（${t.department} · 展台 ${t.booth_id}）`"
+              :value="t.id"
+            />
+          </el-select>
+        </div>
+
+        <div v-if="targetTech(card)" class="ppt-card__ledger-box">
+          <span><strong>Excel 主台账保留：</strong>{{ targetTech(card).id }} · {{ targetTech(card).name }}</span>
+          <span>部门：{{ targetTech(card).department }}</span>
+          <span>领域：{{ targetTech(card).field }}</span>
+          <span>展台：{{ targetTech(card).booth_id }}</span>
+          <span v-if="targetTech(card).contributor">第一贡献人：{{ targetTech(card).contributor }}</span>
+          <span v-if="targetTech(card).media?.length">当前已有 {{ targetTech(card).media.length }} 张图示</span>
+        </div>
+
         <el-alert
           v-if="cardErrors(card).length"
           type="error"
@@ -244,8 +416,9 @@ onBeforeUnmount(() => {
         >
           提示:{{ card.serverWarnings.join('；') }}
         </el-alert>
-        <el-form label-width="88px" size="small">
-          <div class="ppt-card__grid">
+
+        <el-form label-width="96px" size="small">
+          <div v-if="card.mode === 'create'" class="ppt-card__grid">
             <el-form-item label="技术编号">
               <el-input v-model="card.fields.id" placeholder="如 T021" @update:model-value="onCardEdit(card)" />
             </el-form-item>
@@ -273,15 +446,39 @@ onBeforeUnmount(() => {
                 </template>
               </el-autocomplete>
             </el-form-item>
+            <el-form-item label="第一贡献人">
+              <el-input
+                v-model="card.fields.contributor"
+                placeholder="选填,可自动收录为展台专家"
+                @update:model-value="onCardEdit(card)"
+              />
+            </el-form-item>
           </div>
+
           <el-form-item label="技术简介">
             <el-input v-model="card.fields.summary" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
+            <div v-if="showPptDraft(card, 'summary')" class="ppt-draft-box">
+              <span class="ppt-draft-box__label">PPT 抽取稿：</span>
+              <span class="ppt-draft-box__text">{{ card.pptFields.summary }}</span>
+              <el-button link type="primary" size="small" @click="adoptPptField(card, 'summary')">
+                采纳 PPT 文案
+              </el-button>
+            </div>
           </el-form-item>
-          <el-form-item label="核心技术">
-            <el-input v-model="card.fields.core_tech" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
-          </el-form-item>
+
           <el-form-item label="解决的问题">
             <el-input v-model="card.fields.problems" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
+            <div v-if="showPptDraft(card, 'problems')" class="ppt-draft-box">
+              <span class="ppt-draft-box__label">PPT 抽取稿：</span>
+              <span class="ppt-draft-box__text">{{ card.pptFields.problems }}</span>
+              <el-button link type="primary" size="small" @click="adoptPptField(card, 'problems')">
+                采纳 PPT 文案
+              </el-button>
+            </div>
+          </el-form-item>
+
+          <el-form-item label="核心技术">
+            <el-input v-model="card.fields.core_tech" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
           <el-form-item label="应用场景">
             <el-input v-model="card.fields.scenarios" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
@@ -293,6 +490,52 @@ onBeforeUnmount(() => {
             <el-input v-model="card.fields.cases" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
         </el-form>
+
+        <div class="ppt-media-section">
+          <div class="ppt-media-section__head">
+            <span>
+              <strong>提取图示（{{ card.images.length }} 张）</strong>
+              <span class="ppt-media-section__tip">勾选保留后将随成果展示在参观端详情页，并供 AI 检索</span>
+            </span>
+            <el-checkbox
+              v-if="card.mode === 'enrich' && targetTech(card)?.media?.length"
+              v-model="card.keepExistingMedia"
+              size="small"
+            >
+              保留该成果原有图示，不使用本次 PPT 图片
+            </el-checkbox>
+          </div>
+
+          <div
+            v-if="card.images.length && !(card.mode === 'enrich' && card.keepExistingMedia)"
+            class="ppt-media-grid"
+          >
+            <div
+              v-for="img in card.images"
+              :key="img.id"
+              :class="['ppt-media-item', { 'ppt-media-item--excluded': !img.selected }]"
+            >
+              <div class="ppt-media-item__preview">
+                <img :src="img.preview_url" :alt="img.caption || `第${img.slide_no}页图示`" loading="lazy" />
+                <span class="ppt-media-item__badge">第 {{ img.slide_no }} 页</span>
+              </div>
+              <div class="ppt-media-item__controls">
+                <el-checkbox v-model="img.selected" size="small">
+                  {{ img.selected ? '保留导入' : '已剔除' }}
+                </el-checkbox>
+                <el-input
+                  v-model="img.caption"
+                  size="small"
+                  placeholder="填写图注（展示给参观者并参与 AI 检索）"
+                  :disabled="!img.selected"
+                />
+              </div>
+            </div>
+          </div>
+          <p v-else-if="!card.images.length" class="ppt-media-section__empty">
+            该 PPT 未检测到有效内容图片（已自动过滤小图标与重复母版装饰图）。
+          </p>
+        </div>
       </div>
 
       <div class="ppt-import-page__actions">
@@ -314,7 +557,8 @@ onBeforeUnmount(() => {
       <el-result icon="success" title="导入成功" sub-title="知识库已更新,前台即可搜索到新成果">
         <template #extra>
           <div class="ppt-import-page__result">
-            <p>新增技术成果 {{ commitResult.added.techs }} 项</p>
+            <p v-if="commitResult.added.techs">新增技术成果 {{ commitResult.added.techs }} 项</p>
+            <p v-if="commitResult.updated?.techs">补充/更新技术成果 {{ commitResult.updated.techs }} 项</p>
             <p v-if="commitResult.added.booths?.length">
               自动创建占位展台:{{ commitResult.added.booths.join('、') }}
             </p>
@@ -397,19 +641,50 @@ onBeforeUnmount(() => {
   background: var(--surface-soft);
   border-radius: 12px;
   padding: 16px 18px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .ppt-card__head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 12px;
 }
 
 .ppt-card__file {
   font-weight: 700;
   color: var(--ink-900);
+}
+
+.ppt-card__remove {
+  margin-left: auto;
+}
+
+.ppt-card__mode-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.ppt-card__target-select {
+  flex: 1;
+  min-width: 280px;
+}
+
+.ppt-card__ledger-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: #eef4ff;
+  border: 1px solid #d5e4ff;
+  font-size: 12.5px;
+  color: var(--ink-700, #334155);
 }
 
 .ppt-card__alert {
@@ -424,6 +699,112 @@ onBeforeUnmount(() => {
 
 .ppt-card__booth {
   width: 100%;
+}
+
+.ppt-draft-box {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  font-size: 12.5px;
+  line-height: 1.5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  width: 100%;
+}
+
+.ppt-draft-box__label {
+  font-weight: 600;
+  color: #92400e;
+}
+
+.ppt-draft-box__text {
+  flex: 1;
+  min-width: 200px;
+  color: #78350f;
+}
+
+.ppt-media-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.ppt-media-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.ppt-media-section__tip {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--ink-500);
+}
+
+.ppt-media-section__empty {
+  font-size: 12.5px;
+  color: var(--ink-500);
+}
+
+.ppt-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.ppt-media-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+  transition: opacity 0.2s;
+}
+
+.ppt-media-item--excluded {
+  opacity: 0.5;
+}
+
+.ppt-media-item__preview {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.ppt-media-item__preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.ppt-media-item__badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ppt-media-item__controls {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .ppt-import-page__actions {

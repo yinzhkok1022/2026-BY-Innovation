@@ -39,6 +39,7 @@ class RecommendCard(BaseModel):
     booth_id: str
     booth_name: str
     department: str
+    media_count: int = Field(default=0, ge=0)
 
 
 class RecommendResponse(BaseModel):

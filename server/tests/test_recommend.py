@@ -169,6 +169,70 @@ async def test_mock_recommend_returns_descending_match_scores(client):
     assert scores == sorted(scores, reverse=True)
 
 
+def test_ppt_details_and_media_captions_indexed_and_whitelisted():
+    """PPT 扩展字段(core_tech/advantages/cases)与图注参与粗排、进 prompt,且真实指标不被误打码。"""
+    from app.recommend import _coarse_candidates, _sanitize_reason, _user_prompt
+
+    tech = {
+        "id": "T088",
+        "name": "精密检测平台",
+        "department": "质量控制部",
+        "field": "智能制造",
+        "tags": [],
+        "summary": "产线视觉检测。",
+        "core_tech": "多尺度张量蒸馏推理引擎",
+        "advantages": "跨产线零样本迁移部署",
+        "cases": "在华东电子厂实现 99.6% 检出率",
+        "booth_id": "B03",
+        "media": [
+            {
+                "id": "img-1",
+                "file": "T088/1_arch.jpg",
+                "url": "/api/media/T088/1_arch.jpg",
+                "slide_no": 3,
+                "slide_title": "端边云拓扑结构",
+                "caption": "FP16 推理延迟稳定在 12ms，吞吐提升 42%",
+            }
+        ],
+    }
+    lib = {"techs": [tech], "booths": [], "experts": [], "departments": []}
+    assert _coarse_candidates("多尺度张量蒸馏推理引擎", lib) == [tech]
+    assert _coarse_candidates("端边云拓扑结构", lib) == [tech]
+    assert _coarse_candidates("公司班车路线怎么查", lib) == []
+
+    prompt = _user_prompt("推理引擎", [tech])
+    assert "多尺度张量蒸馏推理引擎" in prompt
+    assert "99.6% 检出率" in prompt
+    assert "吞吐提升 42%" in prompt
+
+    sanitized = _sanitize_reason("检出率 99.6%,吞吐提升 42%,而非编造的 88%", tech)
+    assert "99.6%" in sanitized and "42%" in sanitized
+    assert "88%" not in sanitized
+
+
+async def test_recommend_card_exposes_media_count(client, tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    from app.data_store import load_library, save_library
+
+    src = Path(__file__).parent / "fixtures" / "seed_data"
+    dst = tmp_path / "data"
+    shutil.copytree(src, dst)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(dst))
+
+    lib = load_library()
+    lib["techs"][0]["media"] = [
+        {"id": "img-1", "file": "T001/1_a.jpg", "url": "/api/media/T001/1_a.jpg", "slide_no": 2, "slide_title": "架构", "caption": "架构图"},
+        {"id": "img-2", "file": "T001/2_b.jpg", "url": "/api/media/T001/2_b.jpg", "slide_no": 3, "slide_title": "现场", "caption": "现场图"},
+    ]
+    save_library(lib)
+
+    r = await client.post("/api/recommend", json={"query": "机器人自动化"})
+    assert r.status_code == 200
+    t001_card = next(c for c in r.json()["cards"] if c["tech_id"] == "T001")
+    assert t001_card["media_count"] == 2
+
+
 async def test_tags_only_recommend_without_text(client):
     """电子屏零打字场景:仅传多选标签不写文字也可直接匹配。"""
     r = await client.post("/api/recommend", json={"query": "", "tags": ["新能源", "储能"]})
@@ -209,5 +273,69 @@ async def test_llm_scores_fused_and_clamped_and_fallback_on_bad_values(client, m
     scores = [c["match_score"] for c in cards]
     assert all(60 <= s <= 98 for s in scores)
     assert scores == sorted(scores, reverse=True)
+
+
+def test_ppt_details_and_media_captions_indexed_and_whitelisted():
+    """PPT 扩展字段(core_tech/advantages/cases)与图注参与粗排、进 prompt,且真实指标不被误打码。"""
+    from app.recommend import _coarse_candidates, _sanitize_reason, _user_prompt
+
+    tech = {
+        "id": "T088",
+        "name": "精密检测平台",
+        "department": "质量控制部",
+        "field": "智能制造",
+        "tags": [],
+        "summary": "产线视觉检测。",
+        "core_tech": "多尺度张量蒸馏推理引擎",
+        "advantages": "跨产线零样本迁移部署",
+        "cases": "在华东电子厂实现 99.6% 检出率",
+        "booth_id": "B03",
+        "media": [
+            {
+                "id": "img-1",
+                "file": "T088/1_arch.jpg",
+                "url": "/api/media/T088/1_arch.jpg",
+                "slide_no": 3,
+                "slide_title": "端边云拓扑结构",
+                "caption": "FP16 推理延迟稳定在 12ms，吞吐提升 42%",
+            }
+        ],
+    }
+    lib = {"techs": [tech], "booths": [], "experts": [], "departments": []}
+    assert _coarse_candidates("多尺度张量蒸馏推理引擎", lib) == [tech]
+    assert _coarse_candidates("端边云拓扑结构", lib) == [tech]
+    assert _coarse_candidates("公司班车路线怎么查", lib) == []
+
+    prompt = _user_prompt("推理引擎", [tech])
+    assert "多尺度张量蒸馏推理引擎" in prompt
+    assert "99.6% 检出率" in prompt
+    assert "吞吐提升 42%" in prompt
+
+    sanitized = _sanitize_reason("检出率 99.6%,吞吐提升 42%,而非编造的 88%", tech)
+    assert "99.6%" in sanitized and "42%" in sanitized
+    assert "88%" not in sanitized
+
+
+async def test_recommend_card_exposes_media_count(client, tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    from app.data_store import load_library, save_library
+
+    src = Path(__file__).parent / "fixtures" / "seed_data"
+    dst = tmp_path / "data"
+    shutil.copytree(src, dst)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(dst))
+
+    lib = load_library()
+    lib["techs"][0]["media"] = [
+        {"id": "img-1", "file": "T001/1_a.jpg", "url": "/api/media/T001/1_a.jpg", "slide_no": 2, "slide_title": "架构", "caption": "架构图"},
+        {"id": "img-2", "file": "T001/2_b.jpg", "url": "/api/media/T001/2_b.jpg", "slide_no": 3, "slide_title": "现场", "caption": "现场图"},
+    ]
+    save_library(lib)
+
+    r = await client.post("/api/recommend", json={"query": "机器人自动化"})
+    assert r.status_code == 200
+    t001_card = next(c for c in r.json()["cards"] if c["tech_id"] == "T001")
+    assert t001_card["media_count"] == 2
 
 

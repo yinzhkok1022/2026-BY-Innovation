@@ -14,7 +14,10 @@ import base64
 import hashlib
 import io
 import logging
+import re
 from collections import Counter
+from difflib import SequenceMatcher
+from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 from pptx import Presentation
@@ -59,7 +62,9 @@ _VISION_SYSTEM_PROMPT = (
     "你是展会技术成果整理助手。请综合阅读幻灯片的文本与内嵌图片(包含架构图、流程图、"
     "表格截图、成效数据图、海报图片中的文字与图表信息),抽取技术卡片字段,只输出 JSON 对象,"
     "字段: name、department、field、summary、core_tech、problems、scenarios、"
-    "advantages、cases。值一律来自幻灯片原文或图片内容,禁止编造;无法确定的字段输出空字符串。"
+    "advantages、cases、image_captions。"
+    "其中 image_captions 为可选对象,键为图片序号字符串(\"1\"、\"2\"...),值为不超过80字的图注"
+    "(概括架构、流程或图表核心信息)。值一律来自幻灯片原文或图片内容,禁止编造;无法确定的字段输出空字符串。"
 )
 
 
@@ -128,9 +133,11 @@ def _encode_vision_image(blob: bytes) -> dict | None:
                 img.thumbnail((_MAX_IMAGE_EDGE, _MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
             out = io.BytesIO()
             img.save(out, format="JPEG", quality=82, optimize=True)
-            b64 = base64.b64encode(out.getvalue()).decode("ascii")
+            jpeg_bytes = out.getvalue()
+            b64 = base64.b64encode(jpeg_bytes).decode("ascii")
             return {
                 "data_url": f"data:image/jpeg;base64,{b64}",
+                "jpeg_bytes": jpeg_bytes,
                 "width": width,
                 "height": height,
                 "area": area,
@@ -210,6 +217,9 @@ def extract_slides(content: bytes) -> list[dict]:
                 encoded = _encode_vision_image(blob)
                 if encoded is not None:
                     images.append(encoded)
+        for img in images:
+            img["slide_no"] = no
+            img["slide_title"] = title
         slides.append({"no": no, "title": title, "texts": texts, "images": images})
     _select_slide_images(slides)
     return slides
@@ -285,9 +295,10 @@ def _slides_to_text(slides: list[dict]) -> str:
 
 
 def _build_vision_content(slides: list[dict]) -> list[dict]:
-    """构造 OpenAI 多模态 content 数组:逐页穿插页面文本与该页内嵌图片。"""
+    """构造 OpenAI 多模态 content 数组:逐页穿插页面文本与带序号的内嵌图片。"""
     blocks: list[dict] = []
     budget = _MAX_LLM_TEXT_CHARS
+    img_seq = 0
     for slide in slides:
         header = f"[第{slide['no']}页] {slide['title']}"
         body = "\n".join(slide["texts"])
@@ -297,10 +308,34 @@ def _build_vision_content(slides: list[dict]) -> list[dict]:
             budget -= len(clipped)
             blocks.append({"type": "text", "text": clipped})
         for img in slide.get("images") or []:
+            img_seq += 1
+            loc = (
+                f"[图片{img_seq}｜第{slide['no']}页：{slide['title']}]"
+                if slide["title"]
+                else f"[图片{img_seq}｜第{slide['no']}页]"
+            )
+            blocks.append({"type": "text", "text": loc})
             blocks.append({"type": "image_url", "image_url": {"url": img["data_url"]}})
     if not blocks:
         blocks.append({"type": "text", "text": "(空幻灯片)"})
     return blocks
+
+
+def _extract_image_captions(result: dict, total_images: int) -> dict[int, str]:
+    raw = result.get("image_captions") if isinstance(result, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    captions: dict[int, str] = {}
+    for key, val in raw.items():
+        if not isinstance(val, str) or not val.strip():
+            continue
+        try:
+            seq = int(str(key).strip())
+        except ValueError:
+            continue
+        if 1 <= seq <= total_images:
+            captions[seq] = val.strip()[:300]
+    return captions
 
 
 async def llm_extract(slides: list[dict]) -> dict | None:
@@ -315,12 +350,16 @@ async def llm_extract(slides: list[dict]) -> dict | None:
     return _normalize_llm_fields(result)
 
 
-async def vision_extract(slides: list[dict], vision_cfg: dict) -> dict | None:
-    """使用独立视觉模型解析含图片幻灯片;任何失败返回 None 供上层回落纯文本/规则。"""
+async def _vision_extract_raw(
+    slides: list[dict],
+    vision_cfg: dict,
+) -> tuple[dict | None, dict[int, str]]:
+    """使用独立视觉模型解析含图片幻灯片，同时提取字段与图片图注。"""
     if settings.mock_ai:
-        return None
+        return None, {}
     if not (vision_cfg.get("base_url") and vision_cfg.get("api_key") and vision_cfg.get("model")):
-        return None
+        return None, {}
+    total_images = sum(len(s.get("images") or []) for s in slides)
     content_blocks = _build_vision_content(slides)
     try:
         result = await complete_json(
@@ -333,8 +372,14 @@ async def vision_extract(slides: list[dict], vision_cfg: dict) -> dict | None:
         )
     except Exception:  # noqa: BLE001 — 视觉模型不可用时回落主文本模型/规则
         logger.warning("PPT 视觉模型解析失败,将回落纯文本模型或规则抽取", exc_info=True)
-        return None
-    return _normalize_llm_fields(result)
+        return None, {}
+    return _normalize_llm_fields(result), _extract_image_captions(result, total_images)
+
+
+async def vision_extract(slides: list[dict], vision_cfg: dict) -> dict | None:
+    """使用独立视觉模型解析含图片幻灯片;任何失败返回 None 供上层回落纯文本/规则。"""
+    fields, _ = await _vision_extract_raw(slides, vision_cfg)
+    return fields
 
 
 def _merge_fields(base: dict, override: dict) -> dict:
@@ -345,8 +390,114 @@ def _merge_fields(base: dict, override: dict) -> dict:
     return merged
 
 
-async def parse_ppt_with_meta(content: bytes) -> tuple[dict, dict]:
-    """解析 PPT 并返回 (fields, meta):优先视觉模型(有图且已配置)→ 主文本模型 → 规则打底。"""
+def _collect_images(slides: list[dict], captions_by_seq: dict[int, str] | None = None) -> list[dict]:
+    collected: list[dict] = []
+    seq = 0
+    for slide in slides:
+        for img in slide.get("images") or []:
+            seq += 1
+            slide_no = int(img.get("slide_no") or slide["no"])
+            slide_title = str(img.get("slide_title") or slide.get("title") or "").strip()
+            caption = (
+                (captions_by_seq or {}).get(seq, "").strip()
+                or slide_title
+                or f"第{slide_no}页图示"
+            )
+            collected.append({
+                "jpeg_bytes": img["jpeg_bytes"],
+                "digest": img["digest"],
+                "width": img["width"],
+                "height": img["height"],
+                "slide_no": slide_no,
+                "slide_title": slide_title,
+                "caption": caption[:300],
+            })
+    return collected
+
+
+def _normalize_title(text: str) -> str:
+    return re.sub(r"[\s\-_—·:：,，.。/\\()（）【】\[\]「」]+", "", text or "").lower()
+
+
+def match_existing_tech(
+    lib: dict | None,
+    filename: str = "",
+    extracted_name: str = "",
+    extracted_dept: str = "",
+) -> dict | None:
+    """根据文件名/标题中的编号及成果名称相似度自动匹配库内已有技术成果。"""
+    techs = (lib or {}).get("techs") or []
+    if not techs:
+        return None
+
+    stem = Path(filename).stem if filename else ""
+    probes_id = [p for p in (stem, extracted_name) if p]
+
+    # 1. 技术编号精确命中（优先长编号，避免短编号误命中）
+    for tech in sorted(techs, key=lambda t: -len(str(t.get("id") or ""))):
+        tid = str(tech.get("id") or "").strip()
+        if not tid:
+            continue
+        if len(tid) == 1 and tid.isdigit():
+            matched = stem.strip().lower() == tid.lower()
+        else:
+            pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![A-Za-z0-9])", re.IGNORECASE)
+            matched = any(pattern.search(p) for p in probes_id)
+        if matched:
+            return {
+                "tech_id": tid,
+                "tech_name": tech.get("name", ""),
+                "department": tech.get("department", ""),
+                "booth_id": tech.get("booth_id", ""),
+                "confidence": "high",
+                "score": 1.0,
+                "reason": "按编号精确匹配",
+            }
+
+    # 2. 成果名称 / 文件名相似度匹配
+    name_probes = [_normalize_title(p) for p in (extracted_name, stem)]
+    name_probes = [p for p in name_probes if p]
+    if not name_probes:
+        return None
+
+    best_tech = None
+    best_score = 0.0
+    dept_clean = (extracted_dept or "").strip()
+
+    for tech in techs:
+        t_norm = _normalize_title(tech.get("name", ""))
+        if not t_norm:
+            continue
+        sim = 0.0
+        for probe in name_probes:
+            if probe == t_norm:
+                cand_score = 1.0
+            elif min(len(probe), len(t_norm)) >= 4 and (probe in t_norm or t_norm in probe):
+                cand_score = 0.85 + 0.14 * (min(len(probe), len(t_norm)) / max(len(probe), len(t_norm)))
+            else:
+                cand_score = SequenceMatcher(None, probe, t_norm).ratio()
+            if cand_score > sim:
+                sim = cand_score
+        if dept_clean and (tech.get("department") or "").strip() == dept_clean:
+            sim = min(1.0, sim + 0.05)
+        if sim > best_score:
+            best_score = sim
+            best_tech = tech
+
+    if best_tech is not None and best_score >= 0.60:
+        return {
+            "tech_id": best_tech["id"],
+            "tech_name": best_tech.get("name", ""),
+            "department": best_tech.get("department", ""),
+            "booth_id": best_tech.get("booth_id", ""),
+            "confidence": "high" if best_score >= 0.85 else "medium",
+            "score": round(best_score, 3),
+            "reason": "按成果名称匹配",
+        }
+    return None
+
+
+async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
     slides = extract_slides(content)
     fields = rule_extract(slides)
     image_count = sum(len(s.get("images") or []) for s in slides)
@@ -360,21 +511,43 @@ async def parse_ppt_with_meta(content: bytes) -> tuple[dict, dict]:
         "vision_configured": vision_configured,
     }
     if settings.mock_ai:
-        return fields, meta
+        return fields, meta, _collect_images(slides)
 
     if image_count > 0 and vision_configured:
-        vision_fields = await vision_extract(slides, vision_cfg)
+        vision_fields, captions_by_seq = await _vision_extract_raw(slides, vision_cfg)
         if vision_fields:
             meta["mode"] = "vision_llm"
-            return _merge_fields(fields, vision_fields), meta
+            return _merge_fields(fields, vision_fields), meta, _collect_images(slides, captions_by_seq)
 
     llm_fields = await llm_extract(slides)
     if llm_fields:
         meta["mode"] = "text_llm"
-        return _merge_fields(fields, llm_fields), meta
+        return _merge_fields(fields, llm_fields), meta, _collect_images(slides)
 
     meta["mode"] = "rule_fallback"
+    return fields, meta, _collect_images(slides)
+
+
+async def parse_ppt_with_meta(content: bytes) -> tuple[dict, dict]:
+    """解析 PPT 并返回 (fields, meta):优先视觉模型(有图且已配置)→ 主文本模型 → 规则打底。"""
+    fields, meta, _ = await _parse_ppt_internal(content)
     return fields, meta
+
+
+async def parse_ppt_bundle(
+    content: bytes,
+    filename: str = "",
+    lib: dict | None = None,
+) -> tuple[dict, dict, list[dict], dict | None]:
+    """解析 PPT 并返回 (fields, meta, images, match) 供导入向导预填与图片筛选。"""
+    fields, meta, images = await _parse_ppt_internal(content)
+    match = match_existing_tech(
+        lib,
+        filename=filename,
+        extracted_name=fields.get("name", ""),
+        extracted_dept=fields.get("department", ""),
+    )
+    return fields, meta, images, match
 
 
 async def parse_ppt(content: bytes) -> dict:

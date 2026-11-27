@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchTech } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import ChatPanel from '../components/ChatPanel.vue'
+import TechMediaGallery from '../components/TechMediaGallery.vue'
 import { useChat } from '../stores/chat'
 import { domainVisual } from '../utils/matchQuery'
 
@@ -209,6 +210,8 @@ function askQuestion(question) {
               </h3>
               <p>{{ tech.cases }}</p>
             </section>
+
+            <TechMediaGallery :media="tech.media || []" />
           </div>
 
           <aside class="tech-detail__rail">

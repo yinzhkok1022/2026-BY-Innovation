@@ -59,11 +59,11 @@ export function validatePpt(file) {
   return uploadForm('/admin/import/ppt/validate', file, { timeoutMs: 90_000 })
 }
 
-export function revalidatePptCard(fields) {
+export function revalidatePptCard(fields, mode = 'create') {
   return adminRequest('/admin/import/ppt/revalidate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields }),
+    body: JSON.stringify({ fields, mode }),
   })
 }
 
