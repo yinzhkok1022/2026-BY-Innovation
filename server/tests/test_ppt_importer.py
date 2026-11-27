@@ -158,12 +158,16 @@ async def test_ppt_revalidate_endpoint(client, isolated_lib, admin_headers):
                           json={"fields": fields}, headers=admin_headers)
     row = r.json()["row"]
     assert row["status"] == "warning"
+    assert row["blocking_errors"] == []
+    assert any("占位展台" in e for e in row["warnings"])
     assert any("占位展台" in e for e in row["errors"])
 
     fields["booth_id"] = "A12"
     r = await client.post("/api/admin/import/ppt/revalidate",
                           json={"fields": fields}, headers=admin_headers)
     assert r.json()["row"]["status"] == "ok"
+    assert r.json()["row"]["blocking_errors"] == []
+    assert r.json()["row"]["warnings"] == []
 
 
 async def test_ppt_commit_flow(client, isolated_lib, admin_headers):

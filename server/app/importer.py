@@ -227,6 +227,8 @@ def validate_rows(lib: dict, parsed: dict) -> dict:
             "sheet": "tech",
             "status": status,
             "errors": errors + warnings,
+            "blocking_errors": errors,
+            "warnings": warnings,
             "data": data,
         })
 

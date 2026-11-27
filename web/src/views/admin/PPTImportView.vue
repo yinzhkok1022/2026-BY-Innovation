@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { commitImport, revalidatePptCard, validatePpt } from '../../api/admin'
 import { fetchBooths } from '../../api'
@@ -23,27 +23,75 @@ const commitResult = ref(null)
 
 const validCards = computed(() => cards.value.filter(cardValid))
 
+function applyServerValidation(card, row) {
+  // blocking_errors / warnings 分离后,新增部门或新展台占位仅作提示,不再阻塞导入
+  card.serverErrors = Array.isArray(row?.blocking_errors)
+    ? row.blocking_errors
+    : (row?.status === 'error' ? (row.errors || []) : [])
+  card.serverWarnings = Array.isArray(row?.warnings)
+    ? row.warnings
+    : (row?.status === 'warning' ? (row.errors || []) : [])
+}
+
 function cardErrors(card) {
-  // 展示层合并客户端必填检查与服务端校验信息(去重)
-  const client = REQUIRED_FIELDS.filter(([key]) => !String(card.fields[key] || '').trim())
+  const missing = REQUIRED_FIELDS.filter(([key]) => !String(card.fields[key] || '').trim())
     .map(([, label]) => label)
-  return [...new Set([...client, ...(card.serverErrors || [])])]
+  const localErrors = []
+  if (missing.length) {
+    localErrors.push(`必填字段缺失: ${missing.join('、')}`)
+  }
+  const id = String(card.fields.id || '').trim()
+  if (id && cards.value.filter((c) => String(c.fields.id || '').trim() === id).length > 1) {
+    localErrors.push(`编号「${id}」与本批次其他卡片重复`)
+  }
+  // 服务端返回的“必填字段缺失”已在上面按当前表单实时计算,避免未完成防抖时残留旧提示
+  const serverBlocking = (card.serverErrors || []).filter(
+    (msg) => !msg.startsWith('必填字段缺失'),
+  )
+  return [...new Set([...localErrors, ...serverBlocking])]
 }
 
 function cardValid(card) {
   return cardErrors(card).length === 0
 }
 
+function cancelCardRevalidate(card) {
+  clearTimeout(card._timer)
+  card._timer = null
+  card._seq += 1
+}
+
+function onCardEdit(card) {
+  // 字段修改后立即清除旧的服务端阻塞错误(如旧的重复编号提示),并防抖向服务端重新校验
+  card.serverErrors = []
+  cancelCardRevalidate(card)
+  const seq = card._seq
+  card._timer = setTimeout(async () => {
+    try {
+      const { row } = await revalidatePptCard(card.fields)
+      if (card._seq !== seq) return
+      applyServerValidation(card, row)
+    } catch {
+      // 后台防抖校验失败不打断输入,点击确认导入时会再次强校验并给出提示
+    }
+  }, 250)
+}
+
 async function doUpload({ file }) {
   uploading.value = true
   try {
     const result = await validatePpt(file)
-    cards.value.push({
+    const card = {
       fileName: file.name,
       fields: result.fields,
-      serverErrors: result.row.errors,
+      serverErrors: [],
+      serverWarnings: [],
       meta: result.meta || null,
-    })
+      _timer: null,
+      _seq: 0,
+    }
+    applyServerValidation(card, result.row)
+    cards.value.push(card)
   } catch (err) {
     ElMessage.error(`${file.name}: ${err.message || '解析失败'}`)
   } finally {
@@ -66,14 +114,26 @@ function visionBadge(meta) {
   return null
 }
 
+function queryBooths(query, cb) {
+  const q = String(query || '').trim().toLowerCase()
+  const items = booths.value
+    .filter((b) => !q || b.id.toLowerCase().includes(q) || (b.name || '').toLowerCase().includes(q))
+    .map((b) => ({ value: b.id, name: b.name }))
+  cb(items)
+}
+
 function removeCard(index) {
-  cards.value.splice(index, 1)
+  const [removed] = cards.value.splice(index, 1)
+  if (removed) cancelCardRevalidate(removed)
 }
 
 async function onCommit() {
   committing.value = true
   try {
-    // 提交前逐卡走服务端重校验:编辑可能仍指向不存在的展台等,不得写穿
+    for (const card of cards.value) {
+      cancelCardRevalidate(card)
+    }
+    // 提交前逐卡走服务端重校验:编辑可能仍指向不存在的展台或重复编号,不得写穿
     const results = await Promise.all(
       validCards.value.map(async (card) => {
         const { row } = await revalidatePptCard(card.fields)
@@ -81,7 +141,7 @@ async function onCommit() {
       }),
     )
     for (const { card, row } of results) {
-      card.serverErrors = row.errors
+      applyServerValidation(card, row)
     }
     const committable = results.filter(({ row }) => row.status !== 'error')
     if (!committable.length) {
@@ -107,6 +167,12 @@ async function onCommit() {
 
 onMounted(async () => {
   booths.value = await fetchBooths()
+})
+
+onBeforeUnmount(() => {
+  for (const card of cards.value) {
+    cancelCardRevalidate(card)
+  }
 })
 </script>
 
@@ -162,62 +228,69 @@ onMounted(async () => {
         </div>
         <el-alert
           v-if="cardErrors(card).length"
+          type="error"
+          :closable="false"
+          show-icon
+          class="ppt-card__alert"
+        >
+          待修正:{{ cardErrors(card).join('；') }}
+        </el-alert>
+        <el-alert
+          v-if="card.serverWarnings?.length"
           type="warning"
           :closable="false"
           show-icon
           class="ppt-card__alert"
         >
-          待修正:{{ cardErrors(card).join('、') }}
+          提示:{{ card.serverWarnings.join('；') }}
         </el-alert>
         <el-form label-width="88px" size="small">
           <div class="ppt-card__grid">
             <el-form-item label="技术编号">
-              <el-input v-model="card.fields.id" placeholder="如 T021" />
+              <el-input v-model="card.fields.id" placeholder="如 T021" @update:model-value="onCardEdit(card)" />
             </el-form-item>
             <el-form-item label="技术名称">
-              <el-input v-model="card.fields.name" />
+              <el-input v-model="card.fields.name" @update:model-value="onCardEdit(card)" />
             </el-form-item>
             <el-form-item label="所属部门">
-              <el-input v-model="card.fields.department" />
+              <el-input v-model="card.fields.department" @update:model-value="onCardEdit(card)" />
             </el-form-item>
             <el-form-item label="技术领域">
-              <el-input v-model="card.fields.field" placeholder="如 人工智能" />
+              <el-input v-model="card.fields.field" placeholder="如 人工智能" @update:model-value="onCardEdit(card)" />
             </el-form-item>
             <el-form-item label="展台编号">
-              <el-select
+              <el-autocomplete
                 v-model="card.fields.booth_id"
-                filterable
-                allow-create
-                default-first-option
+                :fetch-suggestions="queryBooths"
                 placeholder="选择或输入展台编号"
                 class="ppt-card__booth"
+                clearable
+                @update:model-value="onCardEdit(card)"
+                @select="onCardEdit(card)"
               >
-                <el-option
-                  v-for="booth in booths"
-                  :key="booth.id"
-                  :label="`${booth.id} · ${booth.name}`"
-                  :value="booth.id"
-                />
-              </el-select>
+                <template #default="{ item }">
+                  <span>{{ item.value }} · {{ item.name }}</span>
+                </template>
+              </el-autocomplete>
             </el-form-item>
           </div>
           <el-form-item label="技术简介">
-            <el-input v-model="card.fields.summary" type="textarea" :rows="2" />
+            <el-input v-model="card.fields.summary" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
           <el-form-item label="核心技术">
-            <el-input v-model="card.fields.core_tech" type="textarea" :rows="2" />
+            <el-input v-model="card.fields.core_tech" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
           <el-form-item label="解决的问题">
-            <el-input v-model="card.fields.problems" type="textarea" :rows="2" />
+            <el-input v-model="card.fields.problems" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
           <el-form-item label="应用场景">
-            <el-input v-model="card.fields.scenarios" type="textarea" :rows="2" />
+            <el-input v-model="card.fields.scenarios" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
           <el-form-item label="技术优势">
-            <el-input v-model="card.fields.advantages" type="textarea" :rows="2" />
+            <el-input v-model="card.fields.advantages" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
           <el-form-item label="落地案例">
-            <el-input v-model="card.fields.cases" type="textarea" :rows="2" />
+            <el-input v-model="card.fields.cases" type="textarea" :rows="2" @update:model-value="onCardEdit(card)" />
           </el-form-item>
         </el-form>
       </div>
