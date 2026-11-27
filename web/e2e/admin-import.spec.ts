@@ -96,7 +96,7 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     const tableRows = page.locator('.el-table__row')
     await expect(tableRows).toHaveCount(2)
     await expect(tableRows.nth(0)).toContainText('必填字段缺失: 技术简介')
-    await expect(tableRows.nth(0)).toContainText('展台编号「X00」在成果库中不存在')
+    await expect(tableRows.nth(0)).toContainText('展台编号「X00」不在当前展台库中')
     await expect(tableRows.nth(1)).toContainText('编号「T001」与现有库或本批次数据重复')
     await expect(page.getByRole('button', { name: '确认导入' })).toBeDisabled()
   })
@@ -118,7 +118,7 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
       return { ok: resp.ok, body: await resp.json() }
     })
     expect(stats.ok).toBeTruthy()
-    expect(stats.body).toMatchObject({ tech_count: 21, booth_count: 10, expert_count: 12, department_count: 7 })
+    expect(stats.body).toMatchObject({ tech_count: 21, booth_count: 10, expert_count: 13, department_count: 7 })
     // 种子数据必须保持原样:导入只允许写后端的隔离数据目录(INNOVATION_DATA_DIR),不许碰仓库 data/
     const seedTechs = JSON.parse(readFileSync(resolve(SEED_DATA_DIR, 'techs.json'), 'utf-8'))
     expect(seedTechs.some((t) => t.id === 'T021')).toBe(false)

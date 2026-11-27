@@ -96,6 +96,7 @@ async function onCommit() {
       data: { ...card.fields },
     }))
     commitResult.value = await commitImport(rows)
+    booths.value = await fetchBooths()
     ElMessage.success('知识库已更新,前台即可搜索到新成果')
   } catch (err) {
     ElMessage.error(err.message || '导入失败')
@@ -241,6 +242,12 @@ onMounted(async () => {
         <template #extra>
           <div class="ppt-import-page__result">
             <p>新增技术成果 {{ commitResult.added.techs }} 项</p>
+            <p v-if="commitResult.added.booths?.length">
+              自动创建占位展台:{{ commitResult.added.booths.join('、') }}
+            </p>
+            <p v-if="commitResult.added.experts?.length">
+              自动收录驻场专家:{{ commitResult.added.experts.join('、') }}
+            </p>
             <p v-if="commitResult.added.departments.length">
               新增部门:{{ commitResult.added.departments.join('、') }}
             </p>

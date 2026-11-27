@@ -1,7 +1,17 @@
+from pathlib import Path
+
 import httpx
 import pytest
 
 from app.main import app
+
+SEED_DATA_DIR = Path(__file__).parent / "fixtures" / "seed_data"
+
+
+@pytest.fixture(autouse=True)
+def _use_seed_data_dir(monkeypatch):
+    """默认让测试读取只读种子夹具,隔离已被清空用于真实导入的仓库 data/。"""
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(SEED_DATA_DIR))
 
 
 @pytest.fixture

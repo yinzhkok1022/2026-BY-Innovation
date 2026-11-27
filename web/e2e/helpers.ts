@@ -43,7 +43,7 @@ export async function fetchAdminToken(request: APIRequestContext) {
  * 后端每次请求都重新读盘(load_library),因此写回文件即恢复,无需重启服务。
  * 供导入用例使用:测试前备份隔离目录,测试后还原,保证多次运行结果一致。
  */
-const SEED_DATA_DIR = resolve(__dirname, '../../data')
+const SEED_DATA_DIR = resolve(__dirname, '../../server/tests/fixtures/seed_data')
 const DATA_DIR = resolve(__dirname, '../../server/.e2e-data')
 const DATA_FILES = ['techs.json', 'booths.json', 'experts.json', 'departments.json'] as const
 

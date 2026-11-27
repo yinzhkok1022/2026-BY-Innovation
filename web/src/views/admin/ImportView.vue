@@ -13,10 +13,17 @@ const committing = ref(false)
 const hasError = computed(() => rows.value.some((row) => row.status === 'error'))
 const newDepartments = computed(() => {
   const names = rows.value
-    .filter((row) => row.status === 'warning')
+    .filter((row) => row.status === 'warning' && row.errors?.some((e) => e.includes('不在部门字典中')))
     .map((row) => row.data?.department)
     .filter(Boolean)
   return [...new Set(names)]
+})
+const newBooths = computed(() => {
+  const ids = rows.value
+    .filter((row) => row.status === 'warning' && row.errors?.some((e) => e.includes('不在当前展台库中')))
+    .map((row) => row.data?.booth_id)
+    .filter(Boolean)
+  return [...new Set(ids)]
 })
 
 async function onDownloadTemplate() {
@@ -121,6 +128,19 @@ function rowClass({ row }) {
         </el-tag>
       </el-alert>
 
+      <el-alert
+        v-if="newBooths.length"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="import-page__dept-alert"
+      >
+        以下展台编号不在现有展台库中,导入后将自动创建占位展台:
+        <el-tag v-for="id in newBooths" :key="id" size="small" class="import-page__dept-tag">
+          {{ id }}
+        </el-tag>
+      </el-alert>
+
       <el-table :data="rows" :row-class-name="rowClass" size="small" border>
         <el-table-column prop="row_id" label="行号" width="64" />
         <el-table-column label="状态" width="84">
@@ -165,6 +185,12 @@ function rowClass({ row }) {
         <template #extra>
           <div class="import-page__result">
             <p>新增技术成果 {{ commitResult.added.techs }} 项</p>
+            <p v-if="commitResult.added.booths?.length">
+              自动创建占位展台:{{ commitResult.added.booths.join('、') }}
+            </p>
+            <p v-if="commitResult.added.experts?.length">
+              自动收录驻场专家:{{ commitResult.added.experts.join('、') }}
+            </p>
             <p v-if="commitResult.added.departments.length">
               新增部门:{{ commitResult.added.departments.join('、') }}
             </p>

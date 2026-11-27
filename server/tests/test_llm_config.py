@@ -14,6 +14,7 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("INNOVATION_LLM_CONFIG_FILE", str(tmp_path / "llm.json"))
     for field in (
         "mock_ai", "llm_base_url", "llm_api_key", "llm_model",
+        "llm_allow_private_network", "llm_allowed_hosts", "llm_verify_ssl",
         "vision_base_url", "vision_api_key", "vision_model",
     ):
         monkeypatch.setattr(settings, field, getattr(settings, field))
@@ -93,11 +94,16 @@ def test_startup_applies_runtime_file(isolated_config, monkeypatch):
 
 
 @pytest.mark.parametrize("bad_url", [
-    "ftp://api.example.com/v1",           # 非 http/https
-    "http://127.0.0.1:8000/v1",           # 环回地址
-    "https://localhost/v1",               # 本机主机名
-    "https://192.168.1.1/v1",             # 私网地址
-    "https://169.254.169.254/v1",         # 云元数据地址
+    "ftp://api.example.com/v1",                 # 非 http/https
+    "http://127.0.0.1:8000/v1",                 # 默认拒绝环回地址
+    "https://localhost/v1",                     # 默认拒绝本机主机名
+    "https://169.254.169.254/v1",               # 云元数据地址
+    "http://[::ffff:169.254.169.254]/v1",       # IPv4-mapped IPv6 云元数据
+    "http://[fe80::1]:8000/v1",                 # IPv6 链路本地地址
+    "http://[fd00:ec2::254]/v1",                # AWS IPv6 IMDS
+    "http://metadata.google.internal/v1",       # GCP 云元数据主机名
+    "http://0.0.0.0:8000/v1",                   # 未指定地址
+    "http://10.1.2.3:notaport/v1",              # 非法端口
 ])
 async def test_save_rejects_unsafe_base_url(client, isolated_config, admin_headers, bad_url):
     resp = await client.post(
@@ -111,13 +117,171 @@ async def test_save_rejects_unsafe_base_url(client, isolated_config, admin_heade
 @pytest.mark.parametrize("ok_url", [
     "https://api.example.com/v1",
     "http://api.example.com/v1",
+    "http://10.10.20.30:8000/v1",               # RFC 1918 10/8 内网固定 IP
+    "http://172.16.8.9:8080/v1",                # RFC 1918 172.16/12 内网固定 IP
+    "https://192.168.1.100:8443/v1",            # RFC 1918 192.168/16 内网固定 IP
+    "http://100.64.10.20:8000/v1",              # RFC 6598 CGNAT 企业内网 IP
+    "http://[fd00::10]:8000/v1",                # IPv6 ULA 内网地址
+    "http://llm.corp.internal:8000/v1",         # 公司内网域名
+    "  http://10.10.20.30:8000/v1  ",           # 前后空白自动裁剪
 ])
-async def test_save_accepts_public_http_and_https_url(client, isolated_config, admin_headers, ok_url):
+async def test_save_accepts_public_and_intranet_urls(client, isolated_config, admin_headers, ok_url):
     resp = await client.post(
         "/api/admin/llm-config", json={**REAL_PAYLOAD, "llm_base_url": ok_url},
         headers=admin_headers,
     )
     assert resp.status_code == 200
+    assert resp.json()["llm_base_url"] == ok_url.strip()
+
+
+async def test_private_network_can_be_disabled_via_setting(
+    client, isolated_config, admin_headers, monkeypatch
+):
+    """公有云部署可把 LLM_ALLOW_PRIVATE_NETWORK 设为 false,关闭私网放行。"""
+    monkeypatch.setattr(settings, "llm_allow_private_network", False)
+    for blocked in ("http://10.10.20.30:8000/v1", "https://192.168.1.1/v1", "http://llm.corp.internal/v1"):
+        resp = await client.post(
+            "/api/admin/llm-config", json={**REAL_PAYLOAD, "llm_base_url": blocked},
+            headers=admin_headers,
+        )
+        assert resp.status_code == 400
+        assert not isolated_config.exists()
+
+
+async def test_allowed_hosts_whitelist_and_loopback_opt_in(
+    client, isolated_config, admin_headers, monkeypatch
+):
+    """配置 LLM_ALLOWED_HOSTS 后仅放行白名单内 IP/CIDR/域名(含显式放行的同机环回),仍拦截云元数据。"""
+    monkeypatch.setattr(
+        settings,
+        "llm_allowed_hosts",
+        "10.10.20.30, 192.168.8.0/24, 127.0.0.1, localhost, *.llm.corp, 169.254.169.254",
+    )
+    for ok in (
+        "http://10.10.20.30:8000/v1",
+        "http://192.168.8.55:11434/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:8000/v1",
+        "https://qwen.llm.corp/v1",
+    ):
+        resp = await client.post(
+            "/api/admin/llm-config", json={**REAL_PAYLOAD, "llm_base_url": ok},
+            headers=admin_headers,
+        )
+        assert resp.status_code == 200, ok
+
+    # 白名单外地址以及云元数据(即使误填进白名单)一律拒绝
+    for bad in (
+        "https://api.example.com/v1",
+        "http://10.10.20.31:8000/v1",
+        "http://169.254.169.254/v1",
+        "http://metadata.google.internal/v1",
+    ):
+        resp = await client.post(
+            "/api/admin/llm-config", json={**REAL_PAYLOAD, "llm_base_url": bad},
+            headers=admin_headers,
+        )
+        assert resp.status_code == 400, bad
+
+
+async def test_llm_verify_ssl_save_and_probe_override(
+    client, isolated_config, admin_headers, monkeypatch
+):
+    """内网自签名 HTTPS 可关闭证书校验,保存后持久化并在测试连接时支持未保存前预览。"""
+    captured = {}
+
+    async def fake_probe(base_url, api_key, model, **kwargs):
+        captured.update(base_url=base_url, api_key=api_key, model=model, kwargs=kwargs)
+        return {"ok": True, "latency_ms": 42, "reply": "OK"}
+
+    monkeypatch.setattr("app.llm.probe_connection", fake_probe)
+    # 保存前先在表单里关闭证书校验并测试
+    probe_resp = await client.post("/api/admin/llm-config/test", json={
+        "llm_base_url": "https://10.10.20.30:8443/v1",
+        "llm_api_key": "EMPTY",
+        "llm_model": "qwen2.5-72b",
+        "llm_verify_ssl": False,
+    }, headers=admin_headers)
+    assert probe_resp.status_code == 200
+    assert captured["kwargs"] == {"verify_ssl": False}
+
+    # 保存关闭证书校验并校验持久化与热生效
+    save_resp = await client.post("/api/admin/llm-config", json={
+        "mock_ai": False,
+        "llm_base_url": "https://10.10.20.30:8443/v1",
+        "llm_api_key": "EMPTY",
+        "llm_model": "qwen2.5-72b",
+        "llm_verify_ssl": False,
+    }, headers=admin_headers)
+    assert save_resp.status_code == 200
+    assert save_resp.json()["llm_verify_ssl"] is False
+    assert settings.llm_verify_ssl is False
+    saved = json.loads(isolated_config.read_text(encoding="utf-8"))
+    assert saved["llm_verify_ssl"] is False
+
+
+async def test_direct_intranet_ip_bypasses_env_proxy(monkeypatch):
+    """宿主机设置了 HTTP_PROXY 时,访问内网固定 IP 自动用 trust_env=False 直连,公网地址仍走默认客户端。"""
+    from app import llm
+
+    monkeypatch.setenv("HTTP_PROXY", "http://corp-proxy.example.com:8080")
+    await llm.aclose_client()
+    try:
+        intranet_client = llm._select_client("http://10.10.20.30:8000/v1/chat/completions")
+        public_client = llm._select_client("https://api.example.com/v1/chat/completions")
+        assert intranet_client._trust_env is False
+        assert public_client._trust_env is True
+    finally:
+        await llm.aclose_client()
+
+
+async def test_probe_ssl_error_and_completions_url_normalization(monkeypatch):
+    """自签名证书失败给出明确提示;用户粘贴完整 /chat/completions 地址时不重复拼接。"""
+    import ssl
+    import httpx
+    from app import llm
+
+    seen_urls = []
+
+    class FakeSSLClient:
+        async def post(self, url, **kwargs):
+            seen_urls.append(url)
+            raise httpx.ConnectError("handshake failed") from ssl.SSLCertVerificationError("self-signed")
+
+    monkeypatch.setattr("app.llm._get_client", lambda: FakeSSLClient())
+    out = await llm.probe_connection("https://10.10.20.30:8443/v1/chat/completions", "EMPTY", "qwen")
+    assert seen_urls == ["https://10.10.20.30:8443/v1/chat/completions"]
+    assert out["ok"] is False
+    assert "证书" in out["detail"]
+
+
+async def test_complete_json_text_retries_without_json_mode_on_400(monkeypatch):
+    """部分自部署纯文本模型不支持 response_format=json_object(返回 400),自动退回普通模式解析 JSON。"""
+    import httpx
+    from app import llm
+
+    monkeypatch.setattr(settings, "mock_ai", False)
+    monkeypatch.setattr(settings, "llm_base_url", "http://10.10.20.30:8000/v1")
+    monkeypatch.setattr(settings, "llm_api_key", "EMPTY")
+    monkeypatch.setattr(settings, "llm_model", "qwen2.5-72b")
+    req = httpx.Request("POST", "http://10.10.20.30:8000/v1/chat/completions")
+    payloads = []
+
+    class FakeClient:
+        async def post(self, url, **kwargs):
+            payloads.append(kwargs["json"])
+            if "response_format" in kwargs["json"]:
+                return httpx.Response(400, request=req, json={"error": {"message": "unsupported response_format"}})
+            return httpx.Response(200, request=req, json={
+                "choices": [{"message": {"content": '{"tech_ids": ["T001"], "reasons": {}}'}}],
+            })
+
+    monkeypatch.setattr(llm, "_get_client", lambda: FakeClient())
+    out = await llm.complete_json("sys", "user query", {})
+    assert out == {"tech_ids": ["T001"], "reasons": {}}
+    assert len(payloads) == 2
+    assert "response_format" in payloads[0]
+    assert "response_format" not in payloads[1]
 
 
 async def test_short_key_fully_masked(client, isolated_config, admin_headers):

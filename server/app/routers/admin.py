@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from app import llm, runtime_config
 from app.auth import require_admin
-from app.data_store import load_library
+from app.data_store import load_library, save_library
 from app.importer import (
     check_commit_row,
     clean_commit_data,
@@ -18,7 +18,7 @@ from app.importer import (
     parse_workbook,
     validate_rows,
 )
-from app.metrics import search_count
+from app.metrics import reset_search, search_count
 from app.ppt_importer import parse_ppt_with_meta
 
 logger = logging.getLogger("app.admin")
@@ -65,6 +65,7 @@ class LlmConfigPayload(BaseModel):
     llm_base_url: str | None = None
     llm_api_key: str | None = None  # 空串表示保留已配置值
     llm_model: str | None = None
+    llm_verify_ssl: bool | None = None
     clear_api_key: bool = False  # 显式吊销已配置密钥(误配/泄露时使用)
     # PPT 视觉模型(可选):base_url/api_key 留空时默认复用上方主模型配置
     vision_base_url: str | None = None
@@ -78,6 +79,7 @@ class LlmTestPayload(BaseModel):
     llm_base_url: str | None = None
     llm_api_key: str | None = None  # 留空时自动沿用当前已保存密钥
     llm_model: str | None = None
+    llm_verify_ssl: bool | None = None
     vision_base_url: str | None = None
     vision_api_key: str | None = None
     vision_model: str | None = None
@@ -96,6 +98,21 @@ def admin_stats():
         "expert_count": len(lib["experts"]),
         "department_count": len(lib["departments"]),
         "search_count": search_count(),
+    }
+
+
+@router.post("/api/admin/library/clear")
+def clear_library():
+    """清空技术成果、展台、专家与部门字典(原子写回空数组并重置搜索计数)。"""
+    save_library({"techs": [], "booths": [], "experts": [], "departments": []})
+    reset_search()
+    logger.info("管理后台已清空全部成果库数据")
+    return {
+        "tech_count": 0,
+        "booth_count": 0,
+        "expert_count": 0,
+        "department_count": 0,
+        "search_count": 0,
     }
 
 
@@ -186,6 +203,7 @@ def _llm_config_response() -> dict:
         "llm_api_key": runtime_config.masked_key(eff["llm_api_key"]),
         "llm_api_key_set": bool(eff["llm_api_key"]),
         "llm_model": eff["llm_model"],
+        "llm_verify_ssl": bool(eff["llm_verify_ssl"]),
         "vision_base_url": eff["vision_base_url"],
         "vision_api_key": runtime_config.masked_key(eff["vision_api_key"]),
         "vision_api_key_set": bool(eff["vision_api_key"]),
@@ -211,6 +229,9 @@ def save_llm_config(body: LlmConfigPayload):
 async def test_llm_config(body: LlmTestPayload):
     """用表单参数(空字段回落已保存配置)发探测请求,不改写当前生效配置。"""
     eff = runtime_config.effective_settings()
+    probe_kwargs: dict = {}
+    if body.llm_verify_ssl is not None and bool(body.llm_verify_ssl) != bool(eff["llm_verify_ssl"]):
+        probe_kwargs["verify_ssl"] = bool(body.llm_verify_ssl)
     if body.target == "vision":
         base_url = (
             (body.vision_base_url or "").strip()
@@ -234,7 +255,7 @@ async def test_llm_config(body: LlmTestPayload):
             runtime_config.validate_base_url(base_url)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return await llm.probe_connection(base_url, api_key, model, with_image=True)
+        return await llm.probe_connection(base_url, api_key, model, with_image=True, **probe_kwargs)
 
     base_url = (body.llm_base_url or "").strip() or eff["llm_base_url"]
     api_key = (body.llm_api_key or "").strip() or eff["llm_api_key"]
@@ -245,4 +266,4 @@ async def test_llm_config(body: LlmTestPayload):
         runtime_config.validate_base_url(base_url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return await llm.probe_connection(base_url, api_key, model)
+    return await llm.probe_connection(base_url, api_key, model, **probe_kwargs)

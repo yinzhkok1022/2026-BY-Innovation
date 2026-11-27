@@ -11,12 +11,15 @@ import asyncio
 import base64
 import io
 import json
+import os
+import ssl
 import time
 
 import httpx
 from PIL import Image
 
 from app.config import settings
+from app.runtime_config import is_direct_intranet_url
 
 _TIMEOUT_SECONDS = 30.0
 _VISION_TIMEOUT_SECONDS = 60.0
@@ -24,6 +27,7 @@ _PROBE_TIMEOUT_SECONDS = 20.0
 _PROBE_MAX_TOKENS = 512
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 _PROBE_IMAGE_DATA_URL: str | None = None
+_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
 class LLMError(RuntimeError):
@@ -31,20 +35,79 @@ class LLMError(RuntimeError):
 
 
 _client: httpx.AsyncClient | None = None
+_client_verify: bool | None = None
+_extra_clients: dict[tuple[bool, bool], httpx.AsyncClient] = {}
+_stale_clients: list[httpx.AsyncClient] = []
 
 
 def _get_client() -> httpx.AsyncClient:
-    global _client
-    if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(timeout=_TIMEOUT_SECONDS)
+    global _client, _client_verify
+    verify = bool(settings.llm_verify_ssl)
+    if _client is None or _client.is_closed or _client_verify != verify:
+        if _client is not None and not _client.is_closed:
+            _stale_clients.append(_client)
+        _client = httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=verify)
+        _client_verify = verify
     return _client
 
 
+def _has_proxy_env() -> bool:
+    return any(os.environ.get(k) for k in _PROXY_ENV_KEYS)
+
+
+def _select_client(url: str, *, verify_ssl: bool | None = None) -> httpx.AsyncClient:
+    """按目标地址与 TLS 配置选择复用客户端。
+
+    当宿主机存在 HTTP_PROXY/HTTPS_PROXY 环境变量且目标为内网/本机固定 IP 时,
+    自动走 trust_env=False 直连,避免内网固定 IP 被误送往外网代理导致失败。
+    """
+    effective_verify = bool(settings.llm_verify_ssl if verify_ssl is None else verify_ssl)
+    bypass_proxy = _has_proxy_env() and is_direct_intranet_url(url)
+    if not bypass_proxy and effective_verify == bool(settings.llm_verify_ssl):
+        return _get_client()
+    key = (not bypass_proxy, effective_verify)
+    client = _extra_clients.get(key)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=_TIMEOUT_SECONDS,
+            trust_env=key[0],
+            verify=key[1],
+        )
+        _extra_clients[key] = client
+    return client
+
+
 async def aclose_client() -> None:
-    global _client
+    global _client, _client_verify
+    to_close: list[httpx.AsyncClient] = []
     if _client is not None and not _client.is_closed:
-        await _client.aclose()
+        to_close.append(_client)
     _client = None
+    _client_verify = None
+    to_close.extend(c for c in _extra_clients.values() if not c.is_closed)
+    _extra_clients.clear()
+    to_close.extend(c for c in _stale_clients if not c.is_closed)
+    _stale_clients.clear()
+    for client in to_close:
+        await client.aclose()
+
+
+def _chat_completions_url(base_url: str) -> str:
+    base = base_url.strip().rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    return f"{base}/chat/completions"
+
+
+def _is_ssl_error(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLError):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def _strip_json_fence(text: str) -> str:
@@ -98,9 +161,12 @@ async def complete_json(
             model=model,
             timeout=effective_timeout,
         )
-    except LLMError:
-        # 部分视觉模型不支持在多模态请求上强制 response_format=json_object,退回普通模式再试一次
-        if not is_multimodal:
+    except LLMError as exc:
+        # 部分自部署模型/视觉模型不支持 response_format=json_object(常返回 HTTP 400/422),
+        # 自动退回普通模式再试一次
+        msg = str(exc)
+        can_fallback = is_multimodal or ("HTTP 400" in msg) or ("HTTP 422" in msg)
+        if not can_fallback:
             raise
         content = await _chat(
             messages=messages,
@@ -135,7 +201,7 @@ async def _chat_once(
     model: str | None = None,
     timeout: float | None = None,
 ) -> str:
-    target_base = (base_url if base_url is not None else settings.llm_base_url).rstrip("/")
+    target_url = _chat_completions_url(base_url if base_url is not None else settings.llm_base_url)
     target_key = api_key if api_key is not None else settings.llm_api_key
     target_model = model if model is not None else settings.llm_model
     payload: dict = {
@@ -151,7 +217,7 @@ async def _chat_once(
     }
     if timeout is not None:
         post_kwargs["timeout"] = timeout
-    resp = await _get_client().post(f"{target_base}/chat/completions", **post_kwargs)
+    resp = await _select_client(target_url).post(target_url, **post_kwargs)
     resp.raise_for_status()
     try:
         return resp.json()["choices"][0]["message"]["content"]
@@ -233,10 +299,11 @@ async def probe_connection(
     model: str,
     *,
     with_image: bool = False,
+    verify_ssl: bool | None = None,
 ) -> dict:
     """管理后台一键连通性测试:用指定参数发简短探测请求,不改写全局 settings。"""
     start = time.perf_counter()
-    url = f"{base_url.rstrip('/')}/chat/completions"
+    url = _chat_completions_url(base_url)
     user_content: str | list[dict] = (
         [
             {"type": "text", "text": "请回复 OK"},
@@ -253,7 +320,7 @@ async def probe_connection(
         "max_tokens": _PROBE_MAX_TOKENS,
     }
     try:
-        resp = await _get_client().post(
+        resp = await _select_client(url, verify_ssl=verify_ssl).post(
             url,
             json=payload,
             headers={"Authorization": f"Bearer {api_key}"},
@@ -283,9 +350,18 @@ async def probe_connection(
     except httpx.TimeoutException:
         elapsed = round((time.perf_counter() - start) * 1000)
         return {"ok": False, "latency_ms": elapsed, "detail": f"连接超时({int(_PROBE_TIMEOUT_SECONDS)}s),请检查接口地址与网络连通性"}
-    except httpx.TransportError:
+    except httpx.ProxyError:
         elapsed = round((time.perf_counter() - start) * 1000)
-        return {"ok": False, "latency_ms": elapsed, "detail": "无法连接到目标地址,请检查域名、端口或网络连通性"}
+        return {"ok": False, "latency_ms": elapsed, "detail": "代理连接失败,请检查服务器代理配置(HTTP_PROXY/NO_PROXY)"}
+    except httpx.TransportError as exc:
+        elapsed = round((time.perf_counter() - start) * 1000)
+        if _is_ssl_error(exc):
+            return {
+                "ok": False,
+                "latency_ms": elapsed,
+                "detail": "TLS/SSL 证书校验失败,若为内网自签名 HTTPS 服务请关闭「校验 HTTPS 证书」或改用 HTTP 直连",
+            }
+        return {"ok": False, "latency_ms": elapsed, "detail": "无法连接到目标地址,请检查 IP/域名、端口、防火墙或网络连通性"}
     except (ValueError, KeyError, IndexError, TypeError):
         elapsed = round((time.perf_counter() - start) * 1000)
         return {"ok": False, "latency_ms": elapsed, "detail": "接口有响应,但返回格式不符合 OpenAI Chat Completions 约定"}

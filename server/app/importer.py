@@ -6,6 +6,7 @@
 """
 
 import io
+import re
 
 from openpyxl import Workbook, load_workbook
 
@@ -102,7 +103,15 @@ EXAMPLE_ROWS = {
     ],
 }
 
-MAX_FIELD_CHARS = 2000
+MAX_FIELD_CHARS = 3000
+
+
+def _check_field_lengths(sheet: str, data: dict) -> list[str]:
+    cn_map = {**LEGACY_CN_BY_FIELD, **CN_BY_FIELD[sheet]}
+    for key, value in data.items():
+        if isinstance(value, str) and len(value) > MAX_FIELD_CHARS:
+            return [f"字段「{cn_map.get(key, key)}」超过 {MAX_FIELD_CHARS} 字"]
+    return []
 
 
 def generate_template() -> bytes:
@@ -193,13 +202,15 @@ def validate_rows(lib: dict, parsed: dict) -> dict:
         if missing:
             errors.append("必填字段缺失: " + "、".join(missing))
 
+        errors.extend(_check_field_lengths("tech", data))
+
         record_id = data.get("id") or ""
         if record_id and record_id in merged_tech_ids:
             errors.append(f"编号「{record_id}」与现有库或本批次数据重复")
 
         booth_ref = data.get("booth_id") or ""
         if booth_ref and booth_ref not in existing_booth_ids:
-            errors.append(f"展台编号「{booth_ref}」在成果库中不存在")
+            warnings.append(f"展台编号「{booth_ref}」不在当前展台库中,导入后将自动创建占位展台")
 
         department = data.get("department") or ""
         if department and department not in departments:
@@ -237,23 +248,111 @@ def clean_commit_data(sheet: str, data: dict) -> dict:
 
 
 def check_commit_row(lib: dict, sheet: str, data: dict) -> list[str]:
-    """commit 前的服务端复核:必填、展台引用、字段长度。
+    """commit 前的服务端复核:必填、字段长度。
 
-    重复 ID 不在此拦截(由 commit_rows 计入 skipped,防双击语义不变)。
+    重复 ID 不在此拦截(由 commit_rows 计入 skipped,防双击语义不变);
+    库中尚未存在的展台编号允许入库,由 commit_rows 自动创建占位展台。
     """
     errors = []
-    cn_map = {**LEGACY_CN_BY_FIELD, **CN_BY_FIELD[sheet]}
     for field in REQUIRED[sheet]:
         if not data.get(field):
             errors.append("必填字段缺失: " + CN_BY_FIELD[sheet][field])
-    for key, value in data.items():
-        if isinstance(value, str) and len(value) > MAX_FIELD_CHARS:
-            errors.append(f"字段「{cn_map.get(key, key)}」超过 {MAX_FIELD_CHARS} 字")
-            break
-    booth_ref = data.get("booth_id") or ""
-    if booth_ref and booth_ref not in {b["id"] for b in lib["booths"]}:
-        errors.append(f"展台编号「{booth_ref}」在成果库中不存在")
+    errors.extend(_check_field_lengths(sheet, data))
     return errors
+
+
+_PLACEHOLDER_COLS = tuple(4 + i * 14 for i in range(7))  # 4..88, 宽 12 → 最大 100
+_PLACEHOLDER_ROWS = (6, 16, 26, 36, 47)                 # 高 8 → 最大 55(< 57.2 底标)
+_PLACEHOLDER_W = 12
+_PLACEHOLDER_H = 8
+
+
+def _rects_overlap(a: dict, b: dict, pad: float = 0.5) -> bool:
+    ax, ay, aw, ah = a["x"], a["y"], a["w"], a["h"]
+    bx, by, bw, bh = b.get("x"), b.get("y"), b.get("w"), b.get("h")
+    if not all(isinstance(v, (int, float)) for v in (bx, by, bw, bh)):
+        return False
+    return not (
+        ax + aw + pad <= bx
+        or bx + bw + pad <= ax
+        or ay + ah + pad <= by
+        or by + bh + pad <= ay
+    )
+
+
+def _next_placeholder_rect(existing_booths: list[dict]) -> dict:
+    """为自动新建的展台挑选示意图 100×60 坐标系内不重叠的占位矩形。"""
+    has_upper_booths = any(
+        isinstance(b.get("y"), (int, float)) and b["y"] < 47
+        for b in existing_booths
+    )
+    row_order = (47, 6, 16, 26, 36) if has_upper_booths else _PLACEHOLDER_ROWS
+    for y in row_order:
+        for x in _PLACEHOLDER_COLS:
+            candidate = {"x": x, "y": y, "w": _PLACEHOLDER_W, "h": _PLACEHOLDER_H}
+            if not any(_rects_overlap(candidate, b) for b in existing_booths):
+                return candidate
+    idx = len(existing_booths)
+    return {
+        "x": _PLACEHOLDER_COLS[idx % len(_PLACEHOLDER_COLS)],
+        "y": _PLACEHOLDER_ROWS[(idx // len(_PLACEHOLDER_COLS)) % len(_PLACEHOLDER_ROWS)],
+        "w": _PLACEHOLDER_W,
+        "h": _PLACEHOLDER_H,
+    }
+
+
+def _build_placeholder_booth(booth_id: str, tech: dict, existing_booths: list[dict]) -> dict:
+    dept = (tech.get("department") or "").strip()
+    field = (tech.get("field") or "").strip()
+    tech_name = (tech.get("name") or "").strip()
+    rect = _next_placeholder_rect(existing_booths)
+    return {
+        "id": booth_id,
+        "name": f"{booth_id} 展台",
+        "department": dept,
+        "zone": field or "综合展区",
+        "location": f"{booth_id} 展位",
+        "intro": (
+            f"展示{dept + ' ' if dept else ''}「{tech_name}」等相关创新技术成果。"
+            if tech_name
+            else "导入成果时自动创建的展台占位。"
+        ),
+        **rect,
+    }
+
+
+def _split_contributors(raw: str) -> list[str]:
+    names: list[str] = []
+    for part in re.split(r"[、，,/;；\n]+", raw or ""):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _next_expert_id(existing_ids: set[str]) -> str:
+    max_num = 0
+    for eid in existing_ids:
+        m = re.fullmatch(r"E(\d+)", eid or "")
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    num = max_num + 1
+    while f"E{num:03d}" in existing_ids:
+        num += 1
+    return f"E{num:03d}"
+
+
+def _build_expert_from_tech(expert_id: str, name: str, tech: dict) -> dict:
+    return {
+        "id": expert_id,
+        "name": name,
+        "department": (tech.get("department") or "").strip(),
+        "title": "技术第一贡献人",
+        "contact": "",
+        "specialty": (tech.get("field") or tech.get("name") or "").strip(),
+        "booth_id": (tech.get("booth_id") or "").strip(),
+        "schedule": "全程在场",
+    }
 
 
 def _normalize_row(sheet: str, data: dict) -> dict:
@@ -269,9 +368,19 @@ def _normalize_row(sheet: str, data: dict) -> dict:
 
 
 def commit_rows(lib: dict, rows: list[dict]) -> dict:
-    """合并非 error 行;每行 id 提交前再查一次库,重复计入 skipped(防双击)。"""
+    """合并非 error 行;每行 id 提交前再查一次库,重复计入 skipped(防双击)。
+
+    若成果引用的展台尚未建档,自动在库内创建带占位坐标的展台条目;
+    若填写了「技术第一贡献人」,自动去重提取为对应展台的驻场专家记录。
+    """
     existing_ids = {t["id"] for t in lib["techs"]}
-    added = {"techs": 0, "departments": []}
+    existing_booth_ids = {b["id"] for b in lib["booths"]}
+    existing_expert_ids = {e["id"] for e in lib["experts"]}
+    existing_expert_keys = {
+        (e.get("name", "").strip(), e.get("booth_id", "").strip())
+        for e in lib["experts"]
+    }
+    added = {"techs": 0, "booths": [], "experts": [], "departments": []}
     skipped = 0
 
     for row in rows:
@@ -286,6 +395,21 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
         lib["techs"].append(data)
         existing_ids.add(record_id)
         added["techs"] += 1
+
+        booth_id = data.get("booth_id") or ""
+        if booth_id and booth_id not in existing_booth_ids:
+            lib["booths"].append(_build_placeholder_booth(booth_id, data, lib["booths"]))
+            existing_booth_ids.add(booth_id)
+            added["booths"].append(booth_id)
+
+        for name in _split_contributors(data.get("contributor") or ""):
+            key = (name, booth_id)
+            if key not in existing_expert_keys:
+                expert_id = _next_expert_id(existing_expert_ids)
+                lib["experts"].append(_build_expert_from_tech(expert_id, name, data))
+                existing_expert_ids.add(expert_id)
+                existing_expert_keys.add(key)
+                added["experts"].append(name)
 
         department = data.get("department") or ""
         if department and department not in lib["departments"]:

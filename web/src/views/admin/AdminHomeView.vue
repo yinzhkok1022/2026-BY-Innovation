@@ -1,7 +1,8 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchStats } from '../../api/admin'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { clearLibrary, fetchStats } from '../../api/admin'
 import { useAuth } from '../../stores/auth'
 import AppIcon from '../../components/AppIcon.vue'
 
@@ -9,6 +10,17 @@ const router = useRouter()
 const auth = useAuth()
 const stats = ref(null)
 const loadError = ref(false)
+const clearing = ref(false)
+
+const isLibraryEmpty = computed(() => {
+  if (!stats.value) return false
+  return (
+    stats.value.tech_count === 0 &&
+    stats.value.booth_count === 0 &&
+    stats.value.expert_count === 0 &&
+    stats.value.department_count === 0
+  )
+})
 
 async function loadStats() {
   loadError.value = false
@@ -16,6 +28,33 @@ async function loadStats() {
     stats.value = await fetchStats()
   } catch {
     loadError.value = true
+  }
+}
+
+async function onClearLibrary() {
+  try {
+    await ElMessageBox.confirm(
+      '将清空全部技术成果、展台、专家与部门数据，且不可恢复。确认继续吗？',
+      '清空全部数据',
+      {
+        type: 'warning',
+        confirmButtonText: '确认清空',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+
+  clearing.value = true
+  try {
+    stats.value = await clearLibrary()
+    ElMessage.success('已清空全部数据，可直接导入新成果')
+  } catch (err) {
+    ElMessage.error(err.message || '清空失败')
+  } finally {
+    clearing.value = false
   }
 }
 
@@ -90,6 +129,23 @@ async function onLogout() {
           <p class="stat-card__label">{{ card.label }}</p>
         </div>
       </div>
+    </div>
+
+    <div v-if="stats" class="admin-maintenance">
+      <div class="admin-maintenance__info">
+        <strong>数据维护</strong>
+        <span>清空后技术成果、展台、专家与部门数量均归零，可直接通过 Excel 或 PPT 导入真实数据。</span>
+      </div>
+      <el-button
+        type="danger"
+        plain
+        :loading="clearing"
+        :disabled="isLibraryEmpty || clearing"
+        data-testid="clear-library-btn"
+        @click="onClearLibrary"
+      >
+        {{ isLibraryEmpty ? '数据已清空' : '一键清空数据' }}
+      </el-button>
     </div>
 
     <div v-else-if="loadError" class="admin-home__state">
@@ -276,6 +332,37 @@ async function onLogout() {
   border-radius: 16px;
   padding: 40px 24px;
   text-align: center;
+  color: var(--ink-500);
+}
+
+.admin-maintenance {
+  margin-top: 16px;
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  box-shadow: var(--shadow-sm);
+}
+
+.admin-maintenance__info {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.admin-maintenance__info strong {
+  color: var(--ink-900);
+  font-size: 14.5px;
+}
+
+.admin-maintenance__info span {
+  font-size: 13px;
   color: var(--ink-500);
 }
 

@@ -1,0 +1,122 @@
+[
+  {
+    "id": "E001",
+    "name": "张老师",
+    "department": "智能制造部",
+    "title": "技术负责人",
+    "contact": "内部分机 8001",
+    "specialty": "协作机器人与柔性装配",
+    "booth_id": "A12",
+    "schedule": "全程在场"
+  },
+  {
+    "id": "E002",
+    "name": "李工",
+    "department": "智能制造部",
+    "title": "算法工程师",
+    "contact": "内部分机 8002",
+    "specialty": "智能排产与调度算法",
+    "booth_id": "A12",
+    "schedule": "上午在场"
+  },
+  {
+    "id": "E003",
+    "name": "王工",
+    "department": "智能制造部",
+    "title": "仿真工程师",
+    "contact": "内部分机 8003",
+    "specialty": "数字孪生与产线仿真",
+    "booth_id": "A05",
+    "schedule": "全程在场"
+  },
+  {
+    "id": "E004",
+    "name": "刘工",
+    "department": "质量控制部",
+    "title": "视觉算法负责人",
+    "contact": "内部分机 8004",
+    "specialty": "AI 视觉检测",
+    "booth_id": "B03",
+    "schedule": "全程在场"
+  },
+  {
+    "id": "E005",
+    "name": "陈工",
+    "department": "质量控制部",
+    "title": "质量数据分析师",
+    "contact": "内部分机 8005",
+    "specialty": "缺陷根因分析",
+    "booth_id": "B03",
+    "schedule": "下午在场"
+  },
+  {
+    "id": "E006",
+    "name": "赵经理",
+    "department": "数字化部",
+    "title": "数字化项目经理",
+    "contact": "内部分机 8006",
+    "specialty": "RPA 流程自动化",
+    "booth_id": "B08",
+    "schedule": "全程在场"
+  },
+  {
+    "id": "E007",
+    "name": "孙工",
+    "department": "能源技术部",
+    "title": "储能系统工程师",
+    "contact": "内部分机 8007",
+    "specialty": "储能能量管理",
+    "booth_id": "C07",
+    "schedule": "全程在场"
+  },
+  {
+    "id": "E008",
+    "name": "周工",
+    "department": "能源技术部",
+    "title": "能源数据分析工程师",
+    "contact": "内部分机 8008",
+    "specialty": "光伏优化与能耗监测",
+    "booth_id": "C10",
+    "schedule": "上午在场"
+  },
+  {
+    "id": "E009",
+    "name": "吴工",
+    "department": "数据智能部",
+    "title": "数据产品经理",
+    "contact": "内部分机 8009",
+    "specialty": "指标中台与数据大屏",
+    "booth_id": "D02",
+    "schedule": "全程在场"
+  },
+  {
+    "id": "E010",
+    "name": "郑工",
+    "department": "数据智能部",
+    "title": "数据治理工程师",
+    "contact": "内部分机 8010",
+    "specialty": "客户画像与数据治理",
+    "booth_id": "D06",
+    "schedule": "下午在场"
+  },
+  {
+    "id": "E011",
+    "name": "冯工",
+    "department": "机器人事业部",
+    "title": "机器人调度负责人",
+    "contact": "内部分机 8011",
+    "specialty": "多机协同调度",
+    "booth_id": "E01",
+    "schedule": "全程在场"
+  },
+  {
+    "id": "E012",
+    "name": "何经理",
+    "department": "数字化部",
+    "title": "AI 应用经理",
+    "contact": "内部分机 8012",
+    "specialty": "大模型应用落地",
+    "booth_id": "E05",
+    "schedule": "全程在场"
+  }
+]

@@ -10,7 +10,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
  * 永远不会落到仓库种子 data/ 上;硬杀进程也不存在污染风险。
  */
 export default function globalSetup() {
-  const seedDir = resolve(__dirname, '../../data')
+  const seedDir = resolve(__dirname, '../../server/tests/fixtures/seed_data')
   const targetDir = resolve(__dirname, '../../server/.e2e-data')
   mkdirSync(targetDir, { recursive: true })
   for (const name of ['techs.json', 'booths.json', 'experts.json', 'departments.json']) {

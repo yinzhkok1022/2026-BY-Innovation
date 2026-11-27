@@ -19,6 +19,7 @@ _FIELDS = (
     "llm_base_url",
     "llm_api_key",
     "llm_model",
+    "llm_verify_ssl",
     "vision_base_url",
     "vision_api_key",
     "vision_model",
@@ -27,28 +28,160 @@ _FIELDS = (
 # 并发保存串行化:防止两个保存请求交错写坏配置文件
 _SAVE_LOCK = threading.Lock()
 
+# 公司内网自部署大模型常见私有网段(RFC 1918 + RFC 6598 CGNAT + IPv6 ULA)
+_INTRANET_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+# 始终禁止的云元数据主机名与特殊 IP(即使允许内网/配置白名单也不可访问)
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.com",
+    "instance-data",
+})
+_BLOCKED_METADATA_IPS = frozenset({
+    ipaddress.ip_address("fd00:ec2::254"),
+})
+
+
+def _unwrap_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address):
+    """还原 IPv4-mapped IPv6(::ffff:169.254.169.254 -> 169.254.169.254),防止绕过网段检查。"""
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return mapped if mapped is not None else ip
+
+
+def _is_intranet_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip in net for net in _INTRANET_NETWORKS)
+
+
+def _allowed_host_entries() -> list[str]:
+    raw = settings.llm_allowed_hosts or ""
+    return [item.strip().lower().rstrip(".") for item in raw.split(",") if item.strip()]
+
+
+def _host_matches_allowlist(
+    lowered_host: str,
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+    entries: list[str],
+) -> bool:
+    for entry in entries:
+        if ip is not None:
+            if "/" in entry:
+                try:
+                    net = ipaddress.ip_network(entry, strict=False)
+                except ValueError:
+                    continue
+                if ip.version == net.version and ip in net:
+                    return True
+            else:
+                try:
+                    entry_ip = _unwrap_ip(ipaddress.ip_address(entry))
+                except ValueError:
+                    continue
+                if ip == entry_ip:
+                    return True
+        else:
+            if entry.startswith("*."):
+                suffix = entry[1:]  # 含前导点,如 .corp.local
+                bare = entry[2:]
+                if lowered_host == bare or lowered_host.endswith(suffix):
+                    return True
+            elif lowered_host == entry:
+                return True
+    return False
+
+
+def is_direct_intranet_url(url: str) -> bool:
+    """判断目标 URL 是否指向内网/本机直连 IP(用于绕过系统外网 HTTP_PROXY 代理)。"""
+    host = urlsplit((url or "").strip()).hostname
+    if not host:
+        return False
+    try:
+        ip = _unwrap_ip(ipaddress.ip_address(host.lower().rstrip(".")))
+    except ValueError:
+        return False
+    return ip.is_loopback or _is_intranet_ip(ip)
+
 
 def validate_base_url(url: str) -> None:
-    """SSRF 防护:仅允许 http/https 且拒绝本机/私网/链路本地(含云元数据)地址。
+    """URL 与 SSRF 校验:兼容公司内网固定 IP/内网域名直连,同时阻断云元数据与未授权环回。
 
-    不做 DNS 解析校验,避免离线环境与测试抖动;已认证攻击者配置自己
-    域名的残余风险,等厂商确定后再以域名白名单兜底。
+    规则:
+    1. 仅允许 http:// 或 https:// 且必须包含合法主机名与端口;
+    2. 始终拦截云元数据主机/链路本地(169.254.0.0/16, fe80::/10, fd00:ec2::254)、
+       未指定(0.0.0.0/::)与组播地址;
+    3. 若 server/.env 配置了 LLM_ALLOWED_HOSTS(支持域名/*.后缀/IP/CIDR),仅放行命中白名单的目标
+       (包括白名单中显式列出的 127.0.0.1/localhost);
+    4. 未配置白名单时:
+       - 本机环回(127.0.0.0/8, ::1, localhost)默认拒绝,防止打向平台自身或本机服务;
+       - 内网私有 IP(10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)与 .local/.internal
+         在 LLM_ALLOW_PRIVATE_NETWORK=true(默认)时放行,关闭时拒绝。
     """
-    parts = urlsplit(url)
+    cleaned = (url or "").strip()
+    parts = urlsplit(cleaned)
     if parts.scheme not in ("http", "https"):
-        raise ValueError("LLM_BASE_URL 必须使用 http:// 或 https://")
+        raise ValueError("接口地址必须使用 http:// 或 https://")
     host = parts.hostname
     if not host:
-        raise ValueError("LLM_BASE_URL 缺少主机名")
-    lowered = host.lower().rstrip(".")
-    if lowered == "localhost" or lowered.endswith((".localhost", ".local", ".internal")):
-        raise ValueError("LLM_BASE_URL 不允许指向本机/内网主机名")
+        raise ValueError("接口地址缺少主机名")
     try:
-        ip = ipaddress.ip_address(lowered)
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("接口地址端口号格式不正确") from exc
+
+    lowered = host.lower().rstrip(".")
+    if lowered in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("接口地址不允许指向云元数据主机")
+
+    ip = None
+    try:
+        ip = _unwrap_ip(ipaddress.ip_address(lowered))
     except ValueError:
-        return  # 普通域名,此处不做解析
-    if not ip.is_global:
-        raise ValueError("LLM_BASE_URL 不允许指向私网/环回/链路本地地址")
+        ip = None
+
+    if ip is not None:
+        if (
+            ip.is_link_local
+            or ip.is_unspecified
+            or ip.is_multicast
+            or ip in _BLOCKED_METADATA_IPS
+        ):
+            raise ValueError("接口地址不允许指向链路本地/云元数据/无效地址")
+
+    allowlist = _allowed_host_entries()
+    if allowlist:
+        if _host_matches_allowlist(lowered, ip, allowlist):
+            return
+        raise ValueError("接口地址不在 LLM_ALLOWED_HOSTS 白名单允许范围内")
+
+    if ip is not None:
+        if ip.is_loopback:
+            raise ValueError(
+                "接口地址不允许指向本机环回地址(如同机部署请在 server/.env 配置 LLM_ALLOWED_HOSTS=127.0.0.1)"
+            )
+        if _is_intranet_ip(ip):
+            if settings.llm_allow_private_network:
+                return
+            raise ValueError(
+                "接口地址不允许指向私网地址(内网部署请在 server/.env 设置 LLM_ALLOW_PRIVATE_NETWORK=true)"
+            )
+        if not ip.is_global:
+            raise ValueError("接口地址不允许指向保留或非公网地址")
+        return
+
+    if lowered == "localhost" or lowered.endswith(".localhost"):
+        raise ValueError(
+            "接口地址不允许指向本机主机名(如同机部署请在 server/.env 配置 LLM_ALLOWED_HOSTS=localhost)"
+        )
+    if lowered.endswith((".local", ".internal")) and not settings.llm_allow_private_network:
+        raise ValueError(
+            "接口地址不允许指向内网主机名(内网部署请在 server/.env 设置 LLM_ALLOW_PRIVATE_NETWORK=true)"
+        )
 
 
 def config_path() -> Path:
@@ -149,12 +282,17 @@ def save_runtime(cfg: dict) -> dict:
 
     merged = {
         "mock_ai": bool(cfg["mock_ai"]) if cfg.get("mock_ai") is not None else eff["mock_ai"],
-        "llm_base_url": merge("llm_base_url"),
-        "llm_api_key": merge("llm_api_key"),
-        "llm_model": merge("llm_model"),
-        "vision_base_url": merge("vision_base_url"),
-        "vision_api_key": merge("vision_api_key"),
-        "vision_model": merge("vision_model"),
+        "llm_base_url": merge("llm_base_url").strip(),
+        "llm_api_key": merge("llm_api_key").strip(),
+        "llm_model": merge("llm_model").strip(),
+        "llm_verify_ssl": (
+            bool(cfg["llm_verify_ssl"])
+            if cfg.get("llm_verify_ssl") is not None
+            else bool(eff["llm_verify_ssl"])
+        ),
+        "vision_base_url": merge("vision_base_url").strip(),
+        "vision_api_key": merge("vision_api_key").strip(),
+        "vision_model": merge("vision_model").strip(),
     }
     if cfg.get("clear_api_key"):
         merged["llm_api_key"] = ""

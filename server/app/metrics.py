@@ -10,3 +10,8 @@ def bump_search() -> None:
 
 def search_count() -> int:
     return _count
+
+
+def reset_search() -> None:
+    global _count
+    _count = 0

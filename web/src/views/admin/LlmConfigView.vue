@@ -8,6 +8,7 @@ const form = reactive({
   llm_base_url: '',
   llm_api_key: '',
   llm_model: '',
+  llm_verify_ssl: true,
   vision_base_url: '',
   vision_api_key: '',
   vision_model: '',
@@ -29,6 +30,7 @@ function applyConfigResponse(cfg) {
   form.mock_ai = cfg.mock_ai
   form.llm_base_url = cfg.llm_base_url || ''
   form.llm_model = cfg.llm_model || ''
+  form.llm_verify_ssl = cfg.llm_verify_ssl !== false
   form.llm_api_key = '' // 密码框不回显,key 留空表示保留已配置值
   keySet.value = Boolean(cfg.llm_api_key_set)
   maskedKey.value = cfg.llm_api_key || ''
@@ -74,6 +76,7 @@ async function onTest() {
       llm_base_url: form.llm_base_url,
       llm_api_key: form.llm_api_key,
       llm_model: form.llm_model,
+      llm_verify_ssl: form.llm_verify_ssl,
     })
     probeResult.value = res
     if (res.ok) {
@@ -97,6 +100,7 @@ async function onTestVision() {
       target: 'vision',
       llm_base_url: form.llm_base_url,
       llm_api_key: form.llm_api_key,
+      llm_verify_ssl: form.llm_verify_ssl,
       vision_base_url: form.vision_base_url,
       vision_api_key: form.vision_api_key,
       vision_model: form.vision_model,
@@ -186,7 +190,7 @@ onMounted(load)
         <el-form-item label="接口地址">
           <el-input
             v-model="form.llm_base_url"
-            placeholder="OpenAI 兼容接口,如 https://api.example.com/v1"
+            placeholder="OpenAI 兼容接口,支持内网固定 IP,如 http://10.x.x.x:8000/v1 或 https://api.example.com/v1"
           />
         </el-form-item>
         <el-form-item label="API Key">
@@ -194,7 +198,7 @@ onMounted(load)
             v-model="form.llm_api_key"
             type="password"
             show-password
-            :placeholder="keySet ? `已配置(${maskedKey}),留空表示保留` : '尚未配置'"
+            :placeholder="keySet ? `已配置(${maskedKey}),留空表示保留` : '尚未配置（内网无鉴权模型可填占位值如 EMPTY）'"
           />
           <el-button
             v-if="keySet"
@@ -208,7 +212,11 @@ onMounted(load)
           </el-button>
         </el-form-item>
         <el-form-item label="模型名称">
-          <el-input v-model="form.llm_model" placeholder="如 gpt-4o-mini" />
+          <el-input v-model="form.llm_model" placeholder="如 gpt-4o-mini / qwen2.5-72b" />
+        </el-form-item>
+        <el-form-item label="校验 HTTPS 证书">
+          <el-switch v-model="form.llm_verify_ssl" />
+          <span class="llm-config-page__tip">内网固定 IP 使用自签名 HTTPS 证书时可关闭</span>
         </el-form-item>
         <el-form-item>
           <el-button :loading="testing" :disabled="saving || loading" @click="onTest">测试连接</el-button>
@@ -252,7 +260,7 @@ onMounted(load)
         <el-form-item label="视觉接口地址">
           <el-input
             v-model="form.vision_base_url"
-            placeholder="可选,留空默认复用上方主模型接口地址"
+            placeholder="可选,留空默认复用主模型地址,支持内网固定 IP(如 http://10.x.x.x:8001/v1)"
           />
         </el-form-item>
         <el-form-item label="视觉 API Key">

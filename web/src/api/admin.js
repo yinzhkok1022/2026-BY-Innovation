@@ -27,6 +27,10 @@ export function fetchStats() {
   return adminRequest('/admin/stats')
 }
 
+export function clearLibrary() {
+  return adminRequest('/admin/library/clear', { method: 'POST' })
+}
+
 export function downloadTemplate() {
   return requestBlob('/admin/template', { unauthorized: onUnauthorized })
 }

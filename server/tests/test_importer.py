@@ -13,8 +13,8 @@ from app.importer import HEADERS, IGNORED_HEADERS, TEMPLATE_SHEET_TITLE
 
 @pytest.fixture
 def isolated_lib(tmp_path, monkeypatch):
-    """把真实库复制到临时目录,并通过 INNOVATION_DATA_DIR 隔离写回。"""
-    src = Path(__file__).parents[2] / "data"
+    """把种子夹具复制到临时目录,并通过 INNOVATION_DATA_DIR 隔离写回。"""
+    src = Path(__file__).parent / "fixtures" / "seed_data"
     dst = tmp_path / "data"
     shutil.copytree(src, dst)
     monkeypatch.setenv("INNOVATION_DATA_DIR", str(dst))
@@ -128,18 +128,20 @@ async def test_parse_recognizes_arbitrary_sheet_name(client, admin_headers):
 async def test_validate_catches_errors(client, admin_headers):
     content = build_workbook(tech_rows=[
         make_tech_row(),                                 # 行1 合法
-        make_tech_row(技术编号="T022", 标题=None),        # 行2 标题缺失
-        make_tech_row(技术编号="T023", 展台编号="Z99"),   # 行3 展台不存在
-        make_tech_row(技术编号="T021"),                   # 行4 与行1 重复
+        make_tech_row(技术编号="T022", 标题=None),        # 行2 标题缺失 → error
+        make_tech_row(技术编号="T023", 展台编号="Z99"),   # 行3 新展台 → warning(自动占位)
+        make_tech_row(技术编号="T021"),                   # 行4 与行1 重复 → error
     ])
     r = await upload(client, content, headers=admin_headers)
     assert r.status_code == 200
     body = r.json()
-    assert body["summary"]["error"] == 3
+    assert body["summary"]["error"] == 2
+    assert body["summary"]["warning"] == 1
     assert body["rows"][0]["status"] == "ok"
     statuses = [row["status"] for row in body["rows"]]
-    assert statuses == ["ok", "error", "error", "error"]
+    assert statuses == ["ok", "error", "warning", "error"]
     assert "标题" in ";".join(body["rows"][1]["errors"])
+    assert "占位展台" in ";".join(body["rows"][2]["errors"])
 
 
 async def test_validate_warns_unknown_department(client, admin_headers):
@@ -303,12 +305,51 @@ async def test_commit_rejects_malformed_rows_without_writing(client, isolated_li
     assert library_snapshot(isolated_lib) == before
 
 
-async def test_commit_rejects_dangling_booth_reference(client, isolated_lib, admin_headers):
+async def test_commit_auto_creates_placeholder_booth_when_missing(client, isolated_lib, admin_headers):
+    """库中尚未存在的展台编号应自动创建不重叠的占位展台,同批多行复用同一新展台只建一次。"""
     r = await client.post("/api/admin/import/commit", json=commit_payload([
-        {"sheet": "tech", "data": make_commit_data(booth_id="Z99")},
+        {"sheet": "tech", "data": make_commit_data(id="T021", booth_id="Z99")},
+        {"sheet": "tech", "data": make_commit_data(id="T022", booth_id="Z99")},
     ]), headers=admin_headers)
-    assert r.status_code == 400
-    assert "Z99" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    added = r.json()["added"]
+    assert added["techs"] == 2
+    assert added["booths"] == ["Z99"]
+    lib = load_library()
+    booth = next(b for b in lib["booths"] if b["id"] == "Z99")
+    assert 0 <= booth["x"] and booth["x"] + booth["w"] <= 100
+    assert 0 <= booth["y"] and booth["y"] + booth["h"] <= 60
+
+
+async def test_empty_library_import_creates_booths_and_departments(client, tmp_path, monkeypatch, admin_headers):
+    """四表清空为 [] 后,直接导入含全新展台与部门的 Excel 应顺利入库且展台坐标互不重叠。"""
+    from app.data_store import save_library
+
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+    save_library({"techs": [], "booths": [], "experts": [], "departments": []})
+
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="R001", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="张三、李四"),
+        make_tech_row(技术编号="R002", 部门="新部门乙", 展台编号="N02", 技术第一贡献人="王五"),
+        make_tech_row(技术编号="R003", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="张三"),
+    ])
+    validate_body = (await upload(client, content, headers=admin_headers)).json()
+    assert validate_body["summary"]["error"] == 0
+    r = await client.post("/api/admin/import/commit",
+                          json={"rows": validate_body["rows"]}, headers=admin_headers)
+    assert r.status_code == 200
+    assert r.json()["added"]["experts"] == ["张三", "李四", "王五"]
+    lib = load_library()
+    assert len(lib["techs"]) == 3
+    assert {b["id"] for b in lib["booths"]} == {"N01", "N02"}
+    assert set(lib["departments"]) == {"新部门甲", "新部门乙"}
+    assert [(e["id"], e["name"], e["booth_id"]) for e in lib["experts"]] == [
+        ("E001", "张三", "N01"),
+        ("E002", "李四", "N01"),
+        ("E003", "王五", "N02"),
+    ]
+    b1, b2 = lib["booths"]
+    assert (b1["x"], b1["y"]) != (b2["x"], b2["y"])
 
 
 async def test_commit_rejects_unknown_sheet(client, admin_headers):
@@ -342,11 +383,22 @@ async def test_commit_strips_injected_and_ignored_fields(client, isolated_lib, a
 
 
 async def test_commit_rejects_overlong_field(client, isolated_lib, admin_headers):
+    ok_resp = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": make_commit_data(id="T300", summary="长" * 3000)},
+    ]), headers=admin_headers)
+    assert ok_resp.status_code == 200, ok_resp.text
+
+    content = build_workbook(tech_rows=[make_tech_row(技术编号="T301", 技术简介="长" * 3001)])
+    val_resp = await upload(client, content, headers=admin_headers)
+    assert val_resp.status_code == 200
+    assert val_resp.json()["rows"][0]["status"] == "error"
+    assert "3000" in ";".join(val_resp.json()["rows"][0]["errors"])
+
     r = await client.post("/api/admin/import/commit", json=commit_payload([
-        {"sheet": "tech", "data": make_commit_data(summary="长" * 2001)},
+        {"sheet": "tech", "data": make_commit_data(id="T301", summary="长" * 3001)},
     ]), headers=admin_headers)
     assert r.status_code == 400
-    assert "2000" in r.json()["detail"]
+    assert "3000" in r.json()["detail"]
 
 
 async def test_commit_rejects_over_500_rows(client, admin_headers):

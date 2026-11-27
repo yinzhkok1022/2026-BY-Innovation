@@ -257,6 +257,7 @@ function openTechFromExplore(techId) {
               为你找到 <span class="results-head__num">{{ cards.length }}</span> 个最佳合作推荐
             </h2>
             <h2 v-else-if="searched && cards.length === 0">暂未找到完全匹配的技术成果</h2>
+            <h2 v-else-if="!allTechs.length">成果库暂未导入技术成果</h2>
             <h2 v-else>
               精选 <span class="results-head__num">{{ featuredCards.length }}</span> 个热门创新成果
             </h2>
@@ -271,6 +272,7 @@ function openTechFromExplore(techId) {
             <p v-else-if="searched && cards.length === 0">
               {{ message || '可以换个说法描述，或点选下方热门标签直接探索' }}
             </p>
+            <p v-else-if="!allTechs.length">请先前往管理后台导入真实技术成果，导入后即可开启智能撮合</p>
             <p v-else>在左侧手写描述需求、点击快捷提问词或勾选标签，AI 即刻为您精准撮合</p>
           </div>
         </header>
@@ -307,6 +309,10 @@ function openTechFromExplore(techId) {
                 {{ tag }}
               </button>
             </div>
+          </div>
+
+          <div v-else-if="!searched && allTechs.length === 0" class="results-empty">
+            <p>当前成果库为空，暂无可展示的技术成果。</p>
           </div>
 
           <div v-else class="match-cards-stack">
