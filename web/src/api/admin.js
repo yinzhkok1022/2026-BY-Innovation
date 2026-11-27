@@ -31,11 +31,11 @@ export function downloadTemplate() {
   return requestBlob('/admin/template', { unauthorized: onUnauthorized })
 }
 
-async function uploadForm(path, file) {
+async function uploadForm(path, file, extraOptions = {}) {
   const form = new FormData()
   form.append('file', file)
   // FormData 交由浏览器设置 Content-Type(含 boundary),不要手工覆盖
-  return adminRequest(path, { method: 'POST', body: form })
+  return adminRequest(path, { method: 'POST', body: form, ...extraOptions })
 }
 
 export function validateImport(file) {
@@ -51,7 +51,8 @@ export function commitImport(rows) {
 }
 
 export function validatePpt(file) {
-  return uploadForm('/admin/import/ppt/validate', file)
+  // 视觉模型识别多张 PPT 图片耗时较长,放宽前端超时至 90s
+  return uploadForm('/admin/import/ppt/validate', file, { timeoutMs: 90_000 })
 }
 
 export function revalidatePptCard(fields) {
@@ -69,6 +70,15 @@ export function fetchLlmConfig() {
 export function saveLlmConfig(payload) {
   return adminRequest('/admin/llm-config', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function testLlmConfig(payload) {
+  return adminRequest('/admin/llm-config/test', {
+    method: 'POST',
+    timeoutMs: 25_000,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })

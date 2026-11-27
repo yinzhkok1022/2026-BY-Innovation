@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from app import runtime_config
+from app import llm, runtime_config
 from app.auth import require_admin
 from app.data_store import load_library
 from app.importer import (
@@ -19,7 +19,7 @@ from app.importer import (
     validate_rows,
 )
 from app.metrics import search_count
-from app.ppt_importer import parse_ppt
+from app.ppt_importer import parse_ppt_with_meta
 
 logger = logging.getLogger("app.admin")
 
@@ -49,7 +49,7 @@ async def _read_upload(file: UploadFile, ext: str) -> bytes:
 
 class CommitRow(BaseModel):
     row_id: int
-    sheet: Literal["tech", "booth", "expert"]
+    sheet: Literal["tech"]
     status: str
     errors: list[str] = Field(default_factory=list)
     data: dict
@@ -66,6 +66,21 @@ class LlmConfigPayload(BaseModel):
     llm_api_key: str | None = None  # 空串表示保留已配置值
     llm_model: str | None = None
     clear_api_key: bool = False  # 显式吊销已配置密钥(误配/泄露时使用)
+    # PPT 视觉模型(可选):base_url/api_key 留空时默认复用上方主模型配置
+    vision_base_url: str | None = None
+    vision_api_key: str | None = None
+    vision_model: str | None = None
+    clear_vision_api_key: bool = False
+
+
+class LlmTestPayload(BaseModel):
+    target: Literal["llm", "vision"] = "llm"
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None  # 留空时自动沿用当前已保存密钥
+    llm_model: str | None = None
+    vision_base_url: str | None = None
+    vision_api_key: str | None = None
+    vision_model: str | None = None
 
 
 class PptCardPayload(BaseModel):
@@ -108,21 +123,21 @@ async def import_validate(file: UploadFile = File(...)):
         logger.warning("Excel 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="文件解析失败,请使用下载的标准模板上传") from exc
     if not any(parsed.values()):
-        raise HTTPException(status_code=400, detail="未识别到标准模板的表头,请下载模板并按原表名填写后再上传")
+        raise HTTPException(status_code=400, detail="未识别到标准模板的表头,请下载模板并按标准表头填写后再上传")
     return validate_rows(load_library(), parsed)
 
 
 @router.post("/api/admin/import/ppt/validate")
 async def import_ppt_validate(file: UploadFile = File(...)):
-    """PPT(每文件一项技术)→ 抽取字段 → 复用合并库校验,供管理员人工修正。"""
+    """PPT(每文件一项技术)→ 抽取字段(含视觉识图)→ 复用合并库校验,供管理员人工修正。"""
     content = await _read_upload(file, ".pptx")
     try:
-        fields = await parse_ppt(content)
+        fields, meta = await parse_ppt_with_meta(content)
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合"返回
         logger.warning("PPT 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 文件") from exc
     row = _first_row(validate_rows(load_library(), {"tech": [fields]}))
-    return {"fields": fields, "row": row}
+    return {"fields": fields, "row": row, "meta": meta}
 
 
 @router.post("/api/admin/import/ppt/revalidate")
@@ -144,15 +159,11 @@ def import_commit(body: CommitRequest):
     复核失败整批拒绝(400),不落库;重复 ID 不算错误,仍由 commit_rows skip。
     """
     lib = load_library()
-    batch_booth_ids = {
-        row.data["id"] for row in body.rows
-        if row.sheet == "booth" and isinstance(row.data.get("id"), str) and row.data.get("id")
-    }
     rejected: list[str] = []
     cleaned_rows = []
     for row in body.rows:
         data = clean_commit_data(row.sheet, row.data)
-        errors = check_commit_row(lib, row.sheet, data, batch_booth_ids)
+        errors = check_commit_row(lib, row.sheet, data)
         if errors:
             rejected.append(f"行{row.row_id}({';'.join(errors)})")
         else:
@@ -175,6 +186,10 @@ def _llm_config_response() -> dict:
         "llm_api_key": runtime_config.masked_key(eff["llm_api_key"]),
         "llm_api_key_set": bool(eff["llm_api_key"]),
         "llm_model": eff["llm_model"],
+        "vision_base_url": eff["vision_base_url"],
+        "vision_api_key": runtime_config.masked_key(eff["vision_api_key"]),
+        "vision_api_key_set": bool(eff["vision_api_key"]),
+        "vision_model": eff["vision_model"],
     }
 
 
@@ -190,3 +205,44 @@ def save_llm_config(body: LlmConfigPayload):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _llm_config_response()
+
+
+@router.post("/api/admin/llm-config/test")
+async def test_llm_config(body: LlmTestPayload):
+    """用表单参数(空字段回落已保存配置)发探测请求,不改写当前生效配置。"""
+    eff = runtime_config.effective_settings()
+    if body.target == "vision":
+        base_url = (
+            (body.vision_base_url or "").strip()
+            or eff["vision_base_url"]
+            or (body.llm_base_url or "").strip()
+            or eff["llm_base_url"]
+        )
+        api_key = (
+            (body.vision_api_key or "").strip()
+            or eff["vision_api_key"]
+            or (body.llm_api_key or "").strip()
+            or eff["llm_api_key"]
+        )
+        model = (body.vision_model or "").strip() or eff["vision_model"]
+        if not (base_url and api_key and model):
+            raise HTTPException(
+                status_code=400,
+                detail="测试视觉模型需要填写视觉模型名称,并提供可用的接口地址与 API Key(可复用主模型配置)",
+            )
+        try:
+            runtime_config.validate_base_url(base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await llm.probe_connection(base_url, api_key, model, with_image=True)
+
+    base_url = (body.llm_base_url or "").strip() or eff["llm_base_url"]
+    api_key = (body.llm_api_key or "").strip() or eff["llm_api_key"]
+    model = (body.llm_model or "").strip() or eff["llm_model"]
+    if not (base_url and api_key and model):
+        raise HTTPException(status_code=400, detail="测试连接需要填写接口地址、API Key 与模型名称")
+    try:
+        runtime_config.validate_base_url(base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await llm.probe_connection(base_url, api_key, model)

@@ -1,30 +1,50 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { fetchLlmConfig, saveLlmConfig } from '../../api/admin'
+import { fetchLlmConfig, saveLlmConfig, testLlmConfig } from '../../api/admin'
 
 const form = reactive({
   mock_ai: true,
   llm_base_url: '',
   llm_api_key: '',
   llm_model: '',
+  vision_base_url: '',
+  vision_api_key: '',
+  vision_model: '',
 })
 const keySet = ref(false)
 const maskedKey = ref('')
+const visionKeySet = ref(false)
+const maskedVisionKey = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const testing = ref(false)
+const testingVision = ref(false)
 const clearing = ref(false)
+const clearingVision = ref(false)
+const probeResult = ref(null)
+const visionProbeResult = ref(null)
+
+function applyConfigResponse(cfg) {
+  form.mock_ai = cfg.mock_ai
+  form.llm_base_url = cfg.llm_base_url || ''
+  form.llm_model = cfg.llm_model || ''
+  form.llm_api_key = '' // 密码框不回显,key 留空表示保留已配置值
+  keySet.value = Boolean(cfg.llm_api_key_set)
+  maskedKey.value = cfg.llm_api_key || ''
+
+  form.vision_base_url = cfg.vision_base_url || ''
+  form.vision_model = cfg.vision_model || ''
+  form.vision_api_key = ''
+  visionKeySet.value = Boolean(cfg.vision_api_key_set)
+  maskedVisionKey.value = cfg.vision_api_key || ''
+}
 
 async function load() {
   loading.value = true
   try {
     const cfg = await fetchLlmConfig()
-    form.mock_ai = cfg.mock_ai
-    form.llm_base_url = cfg.llm_base_url
-    form.llm_model = cfg.llm_model
-    form.llm_api_key = '' // 密码框不回显,key 留空表示保留已配置值
-    keySet.value = cfg.llm_api_key_set
-    maskedKey.value = cfg.llm_api_key
+    applyConfigResponse(cfg)
   } catch (err) {
     ElMessage.error(err.message || '配置加载失败')
   } finally {
@@ -36,14 +56,62 @@ async function onSave() {
   saving.value = true
   try {
     const cfg = await saveLlmConfig({ ...form })
-    keySet.value = cfg.llm_api_key_set
-    maskedKey.value = cfg.llm_api_key
-    form.llm_api_key = ''
+    applyConfigResponse(cfg)
     ElMessage.success('配置已保存并立即生效')
   } catch (err) {
     ElMessage.error(err.message || '保存失败')
   } finally {
     saving.value = false
+  }
+}
+
+async function onTest() {
+  testing.value = true
+  probeResult.value = null
+  try {
+    const res = await testLlmConfig({
+      target: 'llm',
+      llm_base_url: form.llm_base_url,
+      llm_api_key: form.llm_api_key,
+      llm_model: form.llm_model,
+    })
+    probeResult.value = res
+    if (res.ok) {
+      ElMessage.success(`连接成功(${res.latency_ms}ms)`)
+    } else {
+      ElMessage.error(res.detail || '连接测试失败')
+    }
+  } catch (err) {
+    probeResult.value = { ok: false, detail: err.message || '测试请求失败' }
+    ElMessage.error(err.message || '测试请求失败')
+  } finally {
+    testing.value = false
+  }
+}
+
+async function onTestVision() {
+  testingVision.value = true
+  visionProbeResult.value = null
+  try {
+    const res = await testLlmConfig({
+      target: 'vision',
+      llm_base_url: form.llm_base_url,
+      llm_api_key: form.llm_api_key,
+      vision_base_url: form.vision_base_url,
+      vision_api_key: form.vision_api_key,
+      vision_model: form.vision_model,
+    })
+    visionProbeResult.value = res
+    if (res.ok) {
+      ElMessage.success(`视觉模型连接成功(${res.latency_ms}ms)`)
+    } else {
+      ElMessage.error(res.detail || '视觉模型测试失败')
+    }
+  } catch (err) {
+    visionProbeResult.value = { ok: false, detail: err.message || '测试请求失败' }
+    ElMessage.error(err.message || '测试请求失败')
+  } finally {
+    testingVision.value = false
   }
 }
 
@@ -60,14 +128,34 @@ async function onClearKey() {
   clearing.value = true
   try {
     const cfg = await saveLlmConfig({ mock_ai: form.mock_ai, clear_api_key: true })
-    keySet.value = cfg.llm_api_key_set
-    maskedKey.value = cfg.llm_api_key
-    form.llm_api_key = ''
+    applyConfigResponse(cfg)
     ElMessage.success('已清除 API Key')
   } catch (err) {
     ElMessage.error(err.message || '清除失败')
   } finally {
     clearing.value = false
+  }
+}
+
+async function onClearVisionKey() {
+  try {
+    await ElMessageBox.confirm(
+      '清除后视觉模型将不再使用独立密钥(如已配置主模型密钥则自动复用)。确定清除?',
+      '清除视觉模型密钥',
+      { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return /* 用户取消 */
+  }
+  clearingVision.value = true
+  try {
+    const cfg = await saveLlmConfig({ clear_vision_api_key: true })
+    applyConfigResponse(cfg)
+    ElMessage.success('已清除视觉模型独立密钥')
+  } catch (err) {
+    ElMessage.error(err.message || '清除失败')
+  } finally {
+    clearingVision.value = false
   }
 }
 
@@ -81,7 +169,7 @@ onMounted(load)
       <router-link to="/admin" class="admin-header__link">← 管理后台</router-link>
     </header>
 
-    <el-card shadow="never" v-loading="loading">
+    <el-card shadow="never" class="llm-config-card" v-loading="loading">
       <template #header>
         运行模式:
         <el-tag :type="form.mock_ai ? 'success' : 'warning'" size="small">
@@ -123,8 +211,112 @@ onMounted(load)
           <el-input v-model="form.llm_model" placeholder="如 gpt-4o-mini" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="saving" @click="onSave">保存配置</el-button>
+          <el-button :loading="testing" :disabled="saving || loading" @click="onTest">测试连接</el-button>
         </el-form-item>
+
+        <el-alert
+          v-if="probeResult"
+          :type="probeResult.ok ? 'success' : 'error'"
+          :closable="true"
+          show-icon
+          class="llm-config-page__probe"
+          @close="probeResult = null"
+        >
+          <template #title>
+            <span v-if="probeResult.ok">
+              连接成功（耗时 {{ probeResult.latency_ms }} ms）
+            </span>
+            <span v-else>
+              连接失败{{ probeResult.latency_ms != null ? `（耗时 ${probeResult.latency_ms} ms）` : '' }}
+            </span>
+          </template>
+          <p v-if="probeResult.ok" class="llm-config-page__probe-text">
+            模型返回：{{ probeResult.reply || '（空响应）' }}
+          </p>
+          <p v-else class="llm-config-page__probe-text">
+            {{ probeResult.detail }}
+          </p>
+        </el-alert>
+
+        <el-divider content-position="left">PPT 导入视觉模型（可选）</el-divider>
+        <p class="llm-config-page__section-desc">
+          用于 PPT 导入时识别架构图、表格截图、海报等内嵌图片并抽取技术字段；留空视觉模型名称时仅解析 PPT 文本。接口地址与 API Key 留空则自动复用上方主模型配置。
+        </p>
+
+        <el-form-item label="视觉模型名称">
+          <el-input
+            v-model="form.vision_model"
+            placeholder="留空则不启用识图,如 qwen-vl-max / gpt-4o-mini / glm-4v-flash"
+          />
+        </el-form-item>
+        <el-form-item label="视觉接口地址">
+          <el-input
+            v-model="form.vision_base_url"
+            placeholder="可选,留空默认复用上方主模型接口地址"
+          />
+        </el-form-item>
+        <el-form-item label="视觉 API Key">
+          <el-input
+            v-model="form.vision_api_key"
+            type="password"
+            show-password
+            :placeholder="visionKeySet ? `已单独配置(${maskedVisionKey}),留空表示保留` : '可选,留空默认复用上方主模型 API Key'"
+          />
+          <el-button
+            v-if="visionKeySet"
+            link
+            type="danger"
+            :loading="clearingVision"
+            class="llm-config-page__clear"
+            @click="onClearVisionKey"
+          >
+            清除视觉密钥
+          </el-button>
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            :loading="testingVision"
+            :disabled="saving || loading"
+            @click="onTestVision"
+          >
+            测试视觉模型
+          </el-button>
+        </el-form-item>
+
+        <el-alert
+          v-if="visionProbeResult"
+          :type="visionProbeResult.ok ? 'success' : 'error'"
+          :closable="true"
+          show-icon
+          class="llm-config-page__probe"
+          @close="visionProbeResult = null"
+        >
+          <template #title>
+            <span v-if="visionProbeResult.ok">
+              视觉模型连通成功（耗时 {{ visionProbeResult.latency_ms }} ms）
+            </span>
+            <span v-else>
+              视觉模型测试失败{{ visionProbeResult.latency_ms != null ? `（耗时 ${visionProbeResult.latency_ms} ms）` : '' }}
+            </span>
+          </template>
+          <p v-if="visionProbeResult.ok" class="llm-config-page__probe-text">
+            模型返回：{{ visionProbeResult.reply || '（空响应）' }}
+          </p>
+          <p v-else class="llm-config-page__probe-text">
+            {{ visionProbeResult.detail }}
+          </p>
+        </el-alert>
+
+        <div class="llm-config-page__footer">
+          <el-button
+            type="primary"
+            :loading="saving"
+            :disabled="testing || testingVision"
+            @click="onSave"
+          >
+            保存配置
+          </el-button>
+        </div>
       </el-form>
     </el-card>
   </div>
@@ -132,37 +324,79 @@ onMounted(load)
 
 <style scoped>
 .llm-config-page {
-  max-width: 720px;
+  max-width: 780px;
   margin: 0 auto;
-  padding: 40px 24px;
-  color: #4a5580;
+  padding: 32px 24px 48px;
+  color: var(--ink-600);
 }
 
 .admin-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px 22px;
+  margin-bottom: 22px;
+  box-shadow: var(--shadow-sm);
 }
 
 .admin-header h1 {
-  color: #1f2a55;
-  font-size: 24px;
+  color: var(--ink-900);
+  font-size: 20px;
+  font-weight: 700;
 }
 
 .admin-header__link {
-  color: #6d5bd0;
+  color: var(--brand-purple);
   text-decoration: none;
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.admin-header__link:hover {
+  text-decoration: underline;
+}
+
+.llm-config-card {
+  border-radius: 16px;
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-sm);
 }
 
 .llm-config-page__tip {
   margin-left: 10px;
   font-size: 12px;
-  color: #7a85a8;
+  color: var(--ink-500);
+}
+
+.llm-config-page__section-desc {
+  margin: 0 0 16px 130px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-500);
 }
 
 .llm-config-page__clear {
   margin-left: 10px;
+}
+
+.llm-config-page__probe {
+  margin: 0 0 14px 130px;
+  width: auto;
+}
+
+.llm-config-page__probe-text {
+  margin: 4px 0 0;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.llm-config-page__footer {
+  margin-top: 20px;
+  padding-left: 130px;
 }
 </style>

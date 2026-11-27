@@ -1,8 +1,8 @@
-"""库查询接口:全量技术、热门标签、展台(附技术与专家)。"""
+"""库查询接口:全量技术、热门标签、快捷提问词、展台(附技术与专家)。"""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
-from app.data_store import experts_by_booth, hot_tags, load_library
+from app.data_store import experts_by_booth, hot_tags, load_library, quick_prompts
 
 router = APIRouter()
 
@@ -15,6 +15,11 @@ def list_techs():
 @router.get("/api/hot-tags")
 def get_hot_tags():
     return hot_tags(load_library())
+
+
+@router.get("/api/quick-prompts")
+def get_quick_prompts(limit: int = Query(default=4, ge=1, le=8)):
+    return quick_prompts(load_library(), limit=limit)
 
 
 @router.get("/api/booths")

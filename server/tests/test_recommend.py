@@ -123,3 +123,91 @@ async def test_llm_reason_facts_sanitized_in_card(client, monkeypatch):
     reason = body["cards"][0]["reason"]
     assert "B99" not in reason and "88%" not in reason
     assert "[已屏蔽]" in reason
+
+
+def test_new_excel_fields_indexed_prompted_and_whitelisted():
+    """新导入字段参与粗排检索、进入 LLM 提示词,且其中真实百分比不被误打码。"""
+    from app.recommend import _coarse_candidates, _sanitize_reason, _user_prompt
+
+    tech = {
+        "id": "T099",
+        "name": "新型激光焊接方案",
+        "department": "工艺研究院",
+        "contributor": "林工",
+        "field": "智能制造",
+        "tags": [],
+        "summary": "高精度焊缝在线监测与闭环控制。",
+        "problems": "人工复检焊缝耗时长",
+        "promotion": "已在3个基地复制推广,良率提升 35%",
+        "recommend_reason": "跨厂区复制成本低",
+        "tech_demands": "超高速红外传感",
+        "cooperation_mode": "联合试点与方案复用",
+        "booth_id": "A12",
+    }
+    lib = {"techs": [tech], "booths": [], "experts": [], "departments": []}
+    assert _coarse_candidates("超高速红外传感", lib) == [tech]
+    assert _coarse_candidates("联合试点与方案复用", lib) == [tech]
+
+    prompt = _user_prompt("焊接", [tech])
+    assert "良率提升 35%" in prompt
+    assert "联合试点与方案复用" in prompt
+    assert "林工" in prompt
+
+    sanitized = _sanitize_reason("良率提升 35%,而非编造的 99%", tech)
+    assert "35%" in sanitized
+    assert "99%" not in sanitized
+
+
+async def test_mock_recommend_returns_descending_match_scores(client):
+    """MOCK 模式下根据关键词命中度产出 60-96 区间且非递增的 match_score。"""
+    r = await client.post("/api/recommend", json={"query": "机器人自动化"})
+    assert r.status_code == 200
+    cards = r.json()["cards"]
+    assert len(cards) == 3
+    scores = [c["match_score"] for c in cards]
+    assert all(60 <= s <= 98 for s in scores)
+    assert scores == sorted(scores, reverse=True)
+
+
+async def test_tags_only_recommend_without_text(client):
+    """电子屏零打字场景:仅传多选标签不写文字也可直接匹配。"""
+    r = await client.post("/api/recommend", json={"query": "", "tags": ["新能源", "储能"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["cards"]) >= 1
+    assert body["cards"][0]["tech_id"] == "T003"
+    assert body["cards"][0]["match_score"] >= 80
+
+
+async def test_query_and_tags_combined_recommend(client):
+    """自然语言 + 多选标签联合匹配时,同时命中标签与语义的成果排在首位。"""
+    r = await client.post(
+        "/api/recommend",
+        json={"query": "企业知识问答助手", "tags": ["大模型", "人工智能"]},
+    )
+    assert r.status_code == 200
+    cards = r.json()["cards"]
+    assert cards[0]["tech_id"] == "T009"
+    assert cards[0]["match_score"] >= cards[-1]["match_score"]
+
+
+async def test_llm_scores_fused_and_clamped_and_fallback_on_bad_values(client, monkeypatch):
+    """LLM 返回有效分与畸形/越界分混合时,有效分融合、越界裁剪、畸形回退粗排分。"""
+    async def fake(system, user, mock):
+        return {
+            "tech_ids": ["T001", "T017", "T018"],
+            "scores": {"T001": 999, "T017": "88%", "T018": {"bad": True}},
+            "reasons": {"T001": "适合协作装配"},
+        }
+
+    monkeypatch.setattr("app.recommend.complete_json", fake)
+    monkeypatch.setattr("app.recommend.settings", Settings(mock_ai=False))
+    r = await client.post("/api/recommend", json={"query": "机器人", "tags": ["机器人"]})
+    assert r.status_code == 200
+    cards = r.json()["cards"]
+    assert [c["tech_id"] for c in cards] == ["T001", "T017", "T018"]
+    scores = [c["match_score"] for c in cards]
+    assert all(60 <= s <= 98 for s in scores)
+    assert scores == sorted(scores, reverse=True)
+
+

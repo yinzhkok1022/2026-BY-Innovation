@@ -19,10 +19,17 @@ def _first_sentence(text: str) -> str:
 
 
 def suggested_questions(tech: dict) -> list:
-    return [
-        template.format(scenario_head=_first_sentence(tech.get("scenarios", "")))
-        for template in _QUESTION_TEMPLATE
-    ]
+    scenario_head = _first_sentence(tech.get("scenarios", ""))
+    if scenario_head:
+        return [
+            template.format(scenario_head=scenario_head)
+            for template in _QUESTION_TEMPLATE
+        ]
+    problem_head = _first_sentence(tech.get("problems", ""))[:24]
+    q1 = f"如何解决「{problem_head}」这类业务问题?" if problem_head else "这项技术主要解决哪些业务问题?"
+    q2 = "目前在各部门的复制与推广情况如何?" if tech.get("promotion") else "这项技术的推荐亮点与核心优势是什么?"
+    q3 = "如果要跨部门合作,具体有哪些合作方式?" if tech.get("cooperation_mode") else "如何联系团队推进技术合作与落地?"
+    return [q1, q2, q3]
 
 
 @router.get("/api/techs/{tech_id}")

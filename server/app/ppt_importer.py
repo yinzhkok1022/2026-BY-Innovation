@@ -1,17 +1,30 @@
 """PPT 技术导入:每个 .pptx 对应一项技术成果。
 
-抽取策略(混合):先离线规则启发式(封面标题→名称,页标题关键词归桶);
-配置了真实 LLM(MOCK_AI=false)时再用 llm.complete_json 归纳字段,
-失败自动回落规则结果。LLM 输出仅作表单预填值,管理员确认后才入库,
-展台编号/技术编号永不自动生成。
+抽取策略(混合):
+1. 离线规则启发式:提取文本框、表格与组合图形文字(封面标题→名称,页标题关键词归桶);
+2. 真实模式下(MOCK_AI=false):
+   - 若幻灯片含有效内嵌图片且配置了独立视觉模型(VISION_MODEL),将文本与压缩后的内嵌图片
+     通过 OpenAI 多模态协议交由视觉模型归纳字段;
+   - 未配置视觉模型、无有效图片或视觉模型失败时,自动回落主文本 LLM 抽取;
+   - LLM 均不可用时回落规则结果。
+3. LLM 输出仅作表单预填值,管理员确认后才入库;展台编号/技术编号永不自动生成。
 """
 
+import base64
+import hashlib
 import io
+import logging
+from collections import Counter
 
+from PIL import Image, UnidentifiedImageError
 from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from app.config import settings
 from app.llm import complete_json
+from app.runtime_config import effective_vision_connection
+
+logger = logging.getLogger("app.ppt_importer")
 
 # 页标题或正文首段命中即整页归入该字段
 _KEYWORD_BUCKETS = (
@@ -23,15 +36,30 @@ _KEYWORD_BUCKETS = (
     (("案例", "成效", "效果", "落地"), "cases"),
 )
 
-TECH_FIELDS = ("id", "name", "department", "field", "summary", "core_tech",
-               "problems", "scenarios", "advantages", "cases", "booth_id")
+TECH_FIELDS = (
+    "id", "name", "department", "field", "summary", "core_tech",
+    "problems", "scenarios", "advantages", "cases", "booth_id",
+    "contributor", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
+)
 
 _MAX_LLM_TEXT_CHARS = 8000
+_MAX_VISION_IMAGES = 8
+_MIN_IMAGE_EDGE = 120
+_MIN_IMAGE_AREA = 25_000
+_MAX_IMAGE_EDGE = 1024
+_REPEAT_DECOR_SLIDE_THRESHOLD = 3
 
 _SYSTEM_PROMPT = (
     "你是展会技术成果整理助手。根据幻灯片文本抽取技术卡片字段,只输出 JSON 对象,"
     "字段: name、department、field、summary、core_tech、problems、scenarios、"
     "advantages、cases。值一律来自幻灯片原文,禁止编造;无法确定的字段输出空字符串。"
+)
+
+_VISION_SYSTEM_PROMPT = (
+    "你是展会技术成果整理助手。请综合阅读幻灯片的文本与内嵌图片(包含架构图、流程图、"
+    "表格截图、成效数据图、海报图片中的文字与图表信息),抽取技术卡片字段,只输出 JSON 对象,"
+    "字段: name、department、field、summary、core_tech、problems、scenarios、"
+    "advantages、cases。值一律来自幻灯片原文或图片内容,禁止编造;无法确定的字段输出空字符串。"
 )
 
 
@@ -40,26 +68,150 @@ def _is_title_placeholder(shape) -> bool:
     return shape.is_placeholder and shape.placeholder_format.idx == 0
 
 
+def _iter_shapes(shapes):
+    """深度遍历幻灯片形状,展开组合图形(GROUP)以防遗漏文字与图片。"""
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from _iter_shapes(shape.shapes)
+        else:
+            yield shape
+
+
+def _extract_table_lines(table) -> list[str]:
+    lines: list[str] = []
+    for row in table.rows:
+        cells: list[str] = []
+        for cell in row.cells:
+            text = " ".join(
+                p.text.strip()
+                for p in cell.text_frame.paragraphs
+                if p.text and p.text.strip()
+            )
+            # 合并单元格在同一行会重复返回相同文本,相邻去重
+            if text and (not cells or cells[-1] != text):
+                cells.append(text)
+        if cells:
+            lines.append(" | ".join(cells))
+    return lines
+
+
+def _extract_image_blob(shape) -> bytes | None:
+    """安全提取图片形状的二进制内容;非图片或空占位符返回 None。"""
+    if shape.shape_type != MSO_SHAPE_TYPE.PICTURE and not shape.is_placeholder:
+        return None
+    try:
+        image = shape.image
+    except (AttributeError, ValueError):
+        return None
+    return image.blob if image is not None else None
+
+
+def _encode_vision_image(blob: bytes) -> dict | None:
+    """解码、过滤小图标并压缩缩放为 JPEG data URL;不支持的格式(如 WMF/EMF)安全跳过。"""
+    try:
+        with Image.open(io.BytesIO(blob)) as raw:
+            width, height = raw.size
+            if width < _MIN_IMAGE_EDGE or height < _MIN_IMAGE_EDGE:
+                return None
+            area = width * height
+            if area < _MIN_IMAGE_AREA:
+                return None
+            # 透明背景铺白底后转 RGB,再按长边等比缩放
+            if raw.mode in ("RGBA", "LA") or (raw.mode == "P" and "transparency" in raw.info):
+                rgba = raw.convert("RGBA")
+                canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+                canvas.paste(rgba, mask=rgba.split()[-1])
+                img = canvas
+            else:
+                img = raw.convert("RGB")
+            if max(img.size) > _MAX_IMAGE_EDGE:
+                img.thumbnail((_MAX_IMAGE_EDGE, _MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            img.save(out, format="JPEG", quality=82, optimize=True)
+            b64 = base64.b64encode(out.getvalue()).decode("ascii")
+            return {
+                "data_url": f"data:image/jpeg;base64,{b64}",
+                "width": width,
+                "height": height,
+                "area": area,
+                "digest": hashlib.sha256(blob).hexdigest()[:16],
+            }
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+
+
+def _select_slide_images(slides: list[dict]) -> None:
+    """跨页去重、剔除反复出现的母版装饰图,并将有效图片限制在 _MAX_VISION_IMAGES 张以内。"""
+    slide_appearances: Counter[str] = Counter()
+    for slide in slides:
+        unique_digests = {img["digest"] for img in slide["images"]}
+        for digest in unique_digests:
+            slide_appearances[digest] += 1
+
+    decor_digests = {
+        digest
+        for digest, count in slide_appearances.items()
+        if count >= _REPEAT_DECOR_SLIDE_THRESHOLD
+    }
+
+    seen: set[str] = set()
+    kept: list[tuple[int, int, dict]] = []
+    for slide_idx, slide in enumerate(slides):
+        filtered = []
+        for img_idx, img in enumerate(slide["images"]):
+            digest = img["digest"]
+            if digest in decor_digests or digest in seen:
+                continue
+            seen.add(digest)
+            filtered.append(img)
+            kept.append((slide_idx, img_idx, img))
+        slide["images"] = filtered
+
+    if len(kept) <= _MAX_VISION_IMAGES:
+        return
+
+    # 超出张数上限时优先保留像素面积更大的内容图(如架构图/数据截图),仍保持原始页序
+    top_keys = {
+        (slide_idx, img_idx)
+        for slide_idx, img_idx, _ in sorted(
+            kept, key=lambda item: (-item[2]["area"], item[0], item[1])
+        )[:_MAX_VISION_IMAGES]
+    }
+    for slide_idx, slide in enumerate(slides):
+        slide["images"] = [
+            img for img_idx, img in enumerate(slide["images"])
+            if (slide_idx, img_idx) in top_keys
+        ]
+
+
 def extract_slides(content: bytes) -> list[dict]:
-    """逐页读取标题与正文文本;空页/无标题页原样保留。"""
+    """逐页读取标题、正文(含表格与组合图形)及有效内嵌图片;空页/无标题页原样保留。"""
     prs = Presentation(io.BytesIO(content))
     slides = []
     for no, slide in enumerate(prs.slides, start=1):
         title = ""
-        texts = []
-        for shape in slide.shapes:
-            if not shape.has_text_frame:
-                continue
-            lines = [
-                p.text.strip()
-                for p in shape.text_frame.paragraphs
-                if p.text and p.text.strip()
-            ]
-            if _is_title_placeholder(shape):
-                title = " ".join(lines)
-            else:
-                texts.extend(lines)
-        slides.append({"no": no, "title": title, "texts": texts})
+        texts: list[str] = []
+        images: list[dict] = []
+        for shape in _iter_shapes(slide.shapes):
+            if shape.has_text_frame:
+                lines = [
+                    p.text.strip()
+                    for p in shape.text_frame.paragraphs
+                    if p.text and p.text.strip()
+                ]
+                if _is_title_placeholder(shape) and not title:
+                    title = " ".join(lines)
+                else:
+                    texts.extend(lines)
+            if shape.has_table:
+                texts.extend(_extract_table_lines(shape.table))
+            blob = _extract_image_blob(shape)
+            if blob is not None:
+                encoded = _encode_vision_image(blob)
+                if encoded is not None:
+                    images.append(encoded)
+        slides.append({"no": no, "title": title, "texts": texts, "images": images})
+    _select_slide_images(slides)
     return slides
 
 
@@ -116,18 +268,7 @@ def rule_extract(slides: list[dict]) -> dict:
     return fields
 
 
-async def llm_extract(slides: list[dict]) -> dict | None:
-    """真实 LLM 模式下归纳字段;MOCK 模式或任何失败都返回 None 回落规则结果。"""
-    if settings.mock_ai:
-        return None
-    text = "\n".join(
-        f"[第{s['no']}页] {s['title']}" + ("\n" + "\n".join(s["texts"]) if s["texts"] else "")
-        for s in slides
-    )[:_MAX_LLM_TEXT_CHARS]
-    try:
-        result = await complete_json(_SYSTEM_PROMPT, text, {})
-    except Exception:  # noqa: BLE001 — LLM 不可用时静默回落规则抽取
-        return None
+def _normalize_llm_fields(result: dict) -> dict | None:
     if not isinstance(result, dict):
         return None
     fields = {key: str(result.get(key) or "") for key in TECH_FIELDS}
@@ -136,13 +277,107 @@ async def llm_extract(slides: list[dict]) -> dict | None:
     return fields
 
 
-async def parse_ppt(content: bytes) -> dict:
-    """规则抽取打底,LLM 非空字段优先覆盖,缺省字段补空值。"""
+def _slides_to_text(slides: list[dict]) -> str:
+    return "\n".join(
+        f"[第{s['no']}页] {s['title']}" + ("\n" + "\n".join(s["texts"]) if s["texts"] else "")
+        for s in slides
+    )[:_MAX_LLM_TEXT_CHARS]
+
+
+def _build_vision_content(slides: list[dict]) -> list[dict]:
+    """构造 OpenAI 多模态 content 数组:逐页穿插页面文本与该页内嵌图片。"""
+    blocks: list[dict] = []
+    budget = _MAX_LLM_TEXT_CHARS
+    for slide in slides:
+        header = f"[第{slide['no']}页] {slide['title']}"
+        body = "\n".join(slide["texts"])
+        page_text = f"{header}\n{body}" if body else header
+        if budget > 0 and page_text:
+            clipped = page_text[:budget]
+            budget -= len(clipped)
+            blocks.append({"type": "text", "text": clipped})
+        for img in slide.get("images") or []:
+            blocks.append({"type": "image_url", "image_url": {"url": img["data_url"]}})
+    if not blocks:
+        blocks.append({"type": "text", "text": "(空幻灯片)"})
+    return blocks
+
+
+async def llm_extract(slides: list[dict]) -> dict | None:
+    """真实 LLM 模式下纯文本归纳字段;MOCK 模式或任何失败都返回 None 回落规则结果。"""
+    if settings.mock_ai:
+        return None
+    text = _slides_to_text(slides)
+    try:
+        result = await complete_json(_SYSTEM_PROMPT, text, {})
+    except Exception:  # noqa: BLE001 — LLM 不可用时静默回落规则抽取
+        return None
+    return _normalize_llm_fields(result)
+
+
+async def vision_extract(slides: list[dict], vision_cfg: dict) -> dict | None:
+    """使用独立视觉模型解析含图片幻灯片;任何失败返回 None 供上层回落纯文本/规则。"""
+    if settings.mock_ai:
+        return None
+    if not (vision_cfg.get("base_url") and vision_cfg.get("api_key") and vision_cfg.get("model")):
+        return None
+    content_blocks = _build_vision_content(slides)
+    try:
+        result = await complete_json(
+            _VISION_SYSTEM_PROMPT,
+            content_blocks,
+            {},
+            base_url=vision_cfg["base_url"],
+            api_key=vision_cfg["api_key"],
+            model=vision_cfg["model"],
+        )
+    except Exception:  # noqa: BLE001 — 视觉模型不可用时回落主文本模型/规则
+        logger.warning("PPT 视觉模型解析失败,将回落纯文本模型或规则抽取", exc_info=True)
+        return None
+    return _normalize_llm_fields(result)
+
+
+def _merge_fields(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        if value:
+            merged[key] = value
+    return merged
+
+
+async def parse_ppt_with_meta(content: bytes) -> tuple[dict, dict]:
+    """解析 PPT 并返回 (fields, meta):优先视觉模型(有图且已配置)→ 主文本模型 → 规则打底。"""
     slides = extract_slides(content)
     fields = rule_extract(slides)
+    image_count = sum(len(s.get("images") or []) for s in slides)
+    vision_cfg = effective_vision_connection()
+    vision_configured = bool(
+        vision_cfg and vision_cfg["base_url"] and vision_cfg["api_key"] and vision_cfg["model"]
+    )
+    meta = {
+        "mode": "mock_rule",
+        "image_count": image_count,
+        "vision_configured": vision_configured,
+    }
+    if settings.mock_ai:
+        return fields, meta
+
+    if image_count > 0 and vision_configured:
+        vision_fields = await vision_extract(slides, vision_cfg)
+        if vision_fields:
+            meta["mode"] = "vision_llm"
+            return _merge_fields(fields, vision_fields), meta
+
     llm_fields = await llm_extract(slides)
     if llm_fields:
-        for key, value in llm_fields.items():
-            if value:
-                fields[key] = value
+        meta["mode"] = "text_llm"
+        return _merge_fields(fields, llm_fields), meta
+
+    meta["mode"] = "rule_fallback"
+    return fields, meta
+
+
+async def parse_ppt(content: bytes) -> dict:
+    """规则抽取打底,视觉/文本 LLM 非空字段优先覆盖,缺省字段补空值。"""
+    fields, _ = await parse_ppt_with_meta(content)
     return fields

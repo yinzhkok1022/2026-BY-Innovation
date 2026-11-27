@@ -6,6 +6,7 @@
 
 import json
 import os
+import re
 import threading
 import uuid
 from collections import Counter
@@ -88,3 +89,123 @@ def hot_tags(lib: dict, limit: int = 8) -> list:
     for tech in lib["techs"]:
         counter.update(tech.get("tags", []))
     return [{"tag": tag, "count": count} for tag, count in counter.most_common(limit)]
+
+
+_GENERIC_SUFFIX_RE = re.compile(r"(解决方案|演示系统|系统|平台|工具)$")
+_ICON_RULES = (
+    (re.compile(r"视觉|质检|质量|安全|防护|巡检"), "shield"),
+    (re.compile(r"客服|数字员工|对话"), "chat"),
+    (re.compile(r"会议|纪要|报表|办公|流程|RPA", re.IGNORECASE), "file"),
+    (re.compile(r"数据|治理|分析|画像|大屏"), "layers"),
+    (re.compile(r"机器人|叉车|协作|自动化"), "bot"),
+    (re.compile(r"能源|储能|光伏|电池|节能"), "bolt"),
+    (re.compile(r"大模型|问答|知识|智能|人工智能|数字化"), "cloud"),
+)
+
+
+def _prompt_icon(tech: dict) -> str:
+    text = " ".join(
+        str(part)
+        for part in (
+            tech.get("name", ""),
+            tech.get("field", ""),
+            " ".join(tech.get("tags") or []),
+            tech.get("department", ""),
+        )
+        if part
+    )
+    for pattern, icon in _ICON_RULES:
+        if pattern.search(text):
+            return icon
+    return "bulb"
+
+
+def _compact_label(name: str, max_len: int = 9) -> str:
+    text = (name or "").strip()
+    if len(text) > max_len:
+        shortened = _GENERIC_SUFFIX_RE.sub("", text).strip()
+        if shortened:
+            text = shortened
+    if len(text) > max_len:
+        return text[: max_len - 1] + "…"
+    return text
+
+
+def _first_clause(text: str, max_len: int = 44) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    head = re.split(r"[。；;\n]", raw, maxsplit=1)[0].strip(" ,，、:：")
+    if len(head) > max_len:
+        return head[:max_len]
+    return head
+
+
+def _build_quick_prompt(tech: dict) -> dict:
+    name = str(tech.get("name") or "").strip()
+    clause = (
+        _first_clause(tech.get("scenarios", ""))
+        or _first_clause(tech.get("problems", ""))
+        or _first_clause(tech.get("summary", ""))
+    )
+    if clause and clause != name:
+        query = f"寻找{name}相关方案，关注{clause}"
+    else:
+        query = f"了解{name}相关技术方案与合作支持"
+    return {
+        "id": f"auto-{str(tech.get('id', '')).lower()}",
+        "tech_id": tech.get("id", ""),
+        "field": tech.get("field", ""),
+        "icon": _prompt_icon(tech),
+        "label": _compact_label(name),
+        "query": query[:180],
+    }
+
+
+def quick_prompts(lib: dict, limit: int = 4) -> list[dict]:
+    """基于当前成果库自动提炼代表性快捷提问词(跨领域去重,导入新数据自动刷新)。"""
+    techs = [t for t in lib.get("techs", []) if t.get("name")]
+    if not techs or limit <= 0:
+        return []
+
+    field_counts = Counter(t.get("field") or "" for t in techs)
+    first_seen: dict[str, int] = {}
+    for idx, tech in enumerate(techs):
+        first_seen.setdefault(tech.get("field") or "", idx)
+
+    ordered_fields = sorted(
+        field_counts.keys(),
+        key=lambda f: (-field_counts[f], first_seen[f]),
+    )
+
+    chosen: list[dict] = []
+    chosen_ids: set[str] = set()
+
+    # 第一轮:高频领域优先,每个领域取最具代表性(有场景/问题字段优先)的 1 项成果
+    for field in ordered_fields:
+        if len(chosen) >= limit:
+            break
+        bucket = [t for t in techs if (t.get("field") or "") == field]
+        bucket.sort(
+            key=lambda t: (
+                0 if (t.get("scenarios") or t.get("problems")) else 1,
+                0 if t.get("tags") else 1,
+            )
+        )
+        pick = bucket[0]
+        chosen.append(pick)
+        chosen_ids.add(pick.get("id", ""))
+
+    # 第二轮:若领域种类少于 limit,跨部门补齐剩余名额
+    if len(chosen) < limit:
+        seen_depts = {t.get("department", "") for t in chosen}
+        remaining = [t for t in techs if t.get("id", "") not in chosen_ids]
+        remaining.sort(key=lambda t: 0 if t.get("department", "") not in seen_depts else 1)
+        for tech in remaining:
+            if len(chosen) >= limit:
+                break
+            chosen.append(tech)
+            chosen_ids.add(tech.get("id", ""))
+            seen_depts.add(tech.get("department", ""))
+
+    return [_build_quick_prompt(t) for t in chosen]

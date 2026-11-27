@@ -14,21 +14,29 @@ from urllib.parse import urlsplit
 
 from app.config import settings
 
-_FIELDS = ("mock_ai", "llm_base_url", "llm_api_key", "llm_model")
+_FIELDS = (
+    "mock_ai",
+    "llm_base_url",
+    "llm_api_key",
+    "llm_model",
+    "vision_base_url",
+    "vision_api_key",
+    "vision_model",
+)
 
 # 并发保存串行化:防止两个保存请求交错写坏配置文件
 _SAVE_LOCK = threading.Lock()
 
 
 def validate_base_url(url: str) -> None:
-    """SSRF 防护:强制 https 且拒绝本机/私网/链路本地(含云元数据)地址。
+    """SSRF 防护:仅允许 http/https 且拒绝本机/私网/链路本地(含云元数据)地址。
 
     不做 DNS 解析校验,避免离线环境与测试抖动;已认证攻击者配置自己
-    https 域名的残余风险,等厂商确定后再以域名白名单兜底。
+    域名的残余风险,等厂商确定后再以域名白名单兜底。
     """
     parts = urlsplit(url)
-    if parts.scheme != "https":
-        raise ValueError("LLM_BASE_URL 必须使用 https://")
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("LLM_BASE_URL 必须使用 http:// 或 https://")
     host = parts.hostname
     if not host:
         raise ValueError("LLM_BASE_URL 缺少主机名")
@@ -81,9 +89,28 @@ def apply_runtime_on_startup() -> None:
     apply_to_settings(load_runtime())
 
 
+def effective_vision_connection() -> dict | None:
+    """解析生效的 PPT 视觉模型连接参数;未配置 vision_model 返回 None。
+
+    vision_base_url / vision_api_key 留空时自动复用主 LLM 配置,方便同网关仅切换模型名。
+    """
+    eff = effective_settings()
+    model = (eff["vision_model"] or "").strip()
+    if not model:
+        return None
+    base_url = (eff["vision_base_url"] or "").strip() or (eff["llm_base_url"] or "").strip()
+    api_key = (eff["vision_api_key"] or "").strip() or (eff["llm_api_key"] or "").strip()
+    return {"base_url": base_url, "api_key": api_key, "model": model}
+
+
 def validate_effective_llm() -> None:
     """启动红线:生效配置为真实 LLM 模式时必须有 API Key 且 base_url 合规,不静默降级。"""
     eff = effective_settings()
+    if eff["vision_base_url"]:
+        try:
+            validate_base_url(eff["vision_base_url"])
+        except ValueError as exc:
+            raise RuntimeError(f"VISION_BASE_URL 不合规:{exc}") from exc
     if eff["mock_ai"]:
         return
     if not eff["llm_api_key"]:
@@ -125,17 +152,31 @@ def save_runtime(cfg: dict) -> dict:
         "llm_base_url": merge("llm_base_url"),
         "llm_api_key": merge("llm_api_key"),
         "llm_model": merge("llm_model"),
+        "vision_base_url": merge("vision_base_url"),
+        "vision_api_key": merge("vision_api_key"),
+        "vision_model": merge("vision_model"),
     }
     if cfg.get("clear_api_key"):
         merged["llm_api_key"] = ""
     else:
         merged["llm_api_key"] = merged["llm_api_key"] or eff["llm_api_key"]
+    if cfg.get("clear_vision_api_key"):
+        merged["vision_api_key"] = ""
+    else:
+        merged["vision_api_key"] = merged["vision_api_key"] or eff["vision_api_key"]
     if not merged["mock_ai"] and not (
         merged["llm_base_url"] and merged["llm_api_key"] and merged["llm_model"]
     ):
         raise ValueError("真实 LLM 模式需要配置 base_url、api_key 与 model")
     if merged["llm_base_url"]:
         validate_base_url(merged["llm_base_url"])
+    if merged["vision_base_url"]:
+        validate_base_url(merged["vision_base_url"])
+    if not merged["mock_ai"] and merged["vision_model"].strip():
+        eff_v_url = merged["vision_base_url"].strip() or merged["llm_base_url"].strip()
+        eff_v_key = merged["vision_api_key"].strip() or merged["llm_api_key"].strip()
+        if not (eff_v_url and eff_v_key):
+            raise ValueError("视觉模型需要可用的接口地址与 API Key(可填写独立值或复用主模型配置)")
     with _SAVE_LOCK:
         _atomic_write_json(config_path(), merged)
     apply_to_settings(merged)

@@ -6,8 +6,6 @@ const HomeView = () => import('../views/HomeView.vue')
 const TechDetailView = () => import('../views/TechDetailView.vue')
 const BoothMapView = () => import('../views/BoothMapView.vue')
 const AllTechView = () => import('../views/AllTechView.vue')
-const FavoritesView = () => import('../views/FavoritesView.vue')
-const AboutView = () => import('../views/AboutView.vue')
 const AdminHomeView = () => import('../views/admin/AdminHomeView.vue')
 const ImportView = () => import('../views/admin/ImportView.vue')
 const PPTImportView = () => import('../views/admin/PPTImportView.vue')
@@ -22,8 +20,6 @@ const router = createRouter({
     { path: '/tech/:id', name: 'tech-detail', component: TechDetailView },
     { path: '/map', name: 'map', component: BoothMapView },
     { path: '/all', name: 'all', component: AllTechView },
-    { path: '/favorites', name: 'favorites', component: FavoritesView },
-    { path: '/about', name: 'about', component: AboutView },
     { path: '/login', name: 'admin-login', component: LoginView },
     { path: '/admin', name: 'admin-home', component: AdminHomeView },
     { path: '/admin/import', name: 'admin-import', component: ImportView },

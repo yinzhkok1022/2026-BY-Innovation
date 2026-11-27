@@ -56,7 +56,7 @@ test('收起面板后不再显示', async ({ page }) => {
 
 test('首页全局对话无话题上下文时返回通用欢迎语', async ({ page }) => {
   await page.goto('/')
-  await page.locator('.rail-card__chat-btn').click()
+  await page.getByTestId('dock-chat-btn').click()
   await expect(page.locator('.chat-panel')).toBeVisible()
   await expect(page.locator('.chat-panel__context')).toHaveCount(0)
   const input = page.locator('.chat-panel__input input')

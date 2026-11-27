@@ -17,8 +17,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 /**
  * 看护范围:管理后台
  * - 概览统计卡与技术/展台/专家/部门数量一致
- * - 成果导入:模板下载、非法文件拦截、错误行明细与提交禁用
- * - 有效导入:警告提示新增部门 → 确认导入 → 统计更新 → 前台可搜索到新成果
+ * - 成果导入:单表模板下载、非法文件拦截、错误行明细与提交禁用
+ * - 有效导入:警告提示新增部门 → 确认导入 → 统计更新 → 前台可搜 & 详情展示新字段(忽略列不入库)
  * - 导入写隔离目录 server/.e2e-data/(globalSetup 从种子 data/ 播种):
  *   用例前备份隔离目录、用例后还原,保证可重复执行且种子 data/ 不被改动
  */
@@ -62,14 +62,14 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     restoreData(snapshot)
   })
 
-  test('模板下载返回标准三表工作簿', async ({ page, request }) => {
+  test('模板下载返回标准单表工作簿', async ({ page, request }) => {
     await page.goto(IMPORT_PAGE)
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: '下载模板' }).click(),
     ])
     expect(download.suggestedFilename()).toBe('技术成果导入模板.xlsx')
-    // 前端下载走 /api/admin/template,直接校验其内容为三表模板(接口需登录)
+    // 前端下载走 /api/admin/template,直接校验其内容为标准工作簿(接口需登录)
     const token = await fetchAdminToken(request)
     const resp = await request.get(`${API_BASE}/api/admin/template`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -96,17 +96,18 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     const tableRows = page.locator('.el-table__row')
     await expect(tableRows).toHaveCount(2)
     await expect(tableRows.nth(0)).toContainText('必填字段缺失: 技术简介')
-    await expect(tableRows.nth(0)).toContainText('展台编号「X00」在合并库中不存在')
+    await expect(tableRows.nth(0)).toContainText('展台编号「X00」在成果库中不存在')
     await expect(tableRows.nth(1)).toContainText('编号「T001」与现有库或本批次数据重复')
     await expect(page.getByRole('button', { name: '确认导入' })).toBeDisabled()
   })
 
-  test('有效导入三步闭环:校验警告 → 提交 → 前台可搜', async ({ page }) => {
+  test('有效导入三步闭环:校验警告 → 提交 → 前台可搜与详情展示新字段', async ({ page }) => {
     await page.goto(IMPORT_PAGE)
     await uploadExcel(page, resolve(__dirname, 'fixtures/valid-import.xlsx'), 'valid-import.xlsx')
-    // 校验:3 行均为警告(新部门),页面提示将自动新增部门
-    await expect(page.locator('.el-table__row')).toHaveCount(3)
+    // 校验:1 行技术成果为警告(新部门),页面提示将自动新增部门
+    await expect(page.locator('.el-table__row')).toHaveCount(1)
     await expect(page.getByText('创新实验室').first()).toBeVisible()
+    await expect(page.getByText('王博士').first()).toBeVisible()
     await expect(page.getByRole('button', { name: '确认导入' })).toBeEnabled()
     // 提交导入
     await page.getByRole('button', { name: '确认导入' }).click()
@@ -117,20 +118,25 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
       return { ok: resp.ok, body: await resp.json() }
     })
     expect(stats.ok).toBeTruthy()
-    expect(stats.body).toMatchObject({ tech_count: 21, booth_count: 11, expert_count: 13, department_count: 7 })
+    expect(stats.body).toMatchObject({ tech_count: 21, booth_count: 10, expert_count: 12, department_count: 7 })
     // 种子数据必须保持原样:导入只允许写后端的隔离数据目录(INNOVATION_DATA_DIR),不许碰仓库 data/
     const seedTechs = JSON.parse(readFileSync(resolve(SEED_DATA_DIR, 'techs.json'), 'utf-8'))
     expect(seedTechs.some((t) => t.id === 'T021')).toBe(false)
-    // 前台可搜到新成果
+    // 前台可搜到新成果(支持按新字段检索)
     await page.goto('/')
-    await page.getByRole('textbox').fill('量子通信安全')
-    await page.getByRole('button', { name: '智能推荐 →' }).click()
-    const firstCard = page.locator('.results-panel article').first()
+    await page.getByRole('textbox', { name: '描述你的技术需求' }).fill('量子通信安全')
+    await page.getByTestId('match-submit-btn').click()
+    const firstCard = page.locator('.match-cards-stack article').first()
     await expect(firstCard.getByRole('heading')).toHaveText('量子密钥分发演示系统')
-    // 新成果详情页含新展台与新专家
+    // 新成果详情页展示新字段,且关联既有展台与专家,忽略列不出现
     await page.goto('/tech/T021')
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('量子密钥分发演示系统')
-    await expect(page.locator('.booth-box__name')).toContainText('量子科技展台')
-    await expect(page.locator('.expert-item__name')).toHaveText('王博士')
+    await expect(page.locator('.tech-detail__contributor')).toContainText('王博士')
+    await expect(page.getByText('抗量子计算攻击,理论安全性有物理保证。')).toBeVisible()
+    await expect(page.getByText('已在实验室完成 50 公里光纤链路演示,可推广至政务与金融专线。')).toBeVisible()
+    await expect(page.getByText('跨部门联合试点与原型共建')).toBeVisible()
+    await expect(page.getByText('高速光子探测、轻量级密钥管理')).toBeVisible()
+    await expect(page.locator('.booth-box__name')).toContainText('智能制造展台')
+    await expect(page.getByText('赵助理')).toHaveCount(0)
   })
 })

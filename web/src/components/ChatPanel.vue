@@ -1,10 +1,18 @@
 <script setup>
 import { nextTick, ref, watch } from 'vue'
 import { useChat } from '../stores/chat'
+import AppIcon from './AppIcon.vue'
 
 const chat = useChat()
 const draft = ref('')
 const listEl = ref(null)
+const isComposing = ref(false)
+
+const QUICK_ASKS = [
+  '这项技术能解决什么业务痛点？',
+  '落地效果和推广情况如何？',
+  '想去展台交流应该找哪位专家？',
+]
 
 async function scrollToBottom() {
   await nextTick()
@@ -15,198 +23,347 @@ watch(() => chat.messages.length, scrollToBottom)
 watch(() => chat.visible, (v) => { if (v) scrollToBottom() })
 
 async function onSend() {
+  if (isComposing.value) return
   const text = draft.value
   draft.value = ''
   await chat.send(text)
 }
+
+function sendQuick(text) {
+  chat.send(text)
+}
 </script>
 
 <template>
-  <div v-if="chat.visible" class="chat-panel">
-    <header class="chat-panel__head">
-      <div>
-        <h4>🤖 AI 导览助手</h4>
-        <span v-if="chat.techId" class="chat-panel__context">话题: {{ chat.techName }}</span>
-      </div>
-      <div class="chat-panel__head-actions">
-        <button class="chat-panel__icon-btn" title="清空会话" @click="chat.resetConversation()">⟳</button>
-        <button class="chat-panel__icon-btn" title="收起" @click="chat.closePanel()">✕</button>
-      </div>
-    </header>
+  <transition name="chat-pop">
+    <div v-if="chat.visible" class="chat-panel kiosk-glass">
+      <header class="chat-panel__head">
+        <div class="chat-panel__title-wrap">
+          <span class="chat-panel__avatar" aria-hidden="true">
+            <AppIcon name="spark" :size="18" />
+          </span>
+          <div>
+            <h4>AI 导览助手</h4>
+            <span v-if="chat.techId" class="chat-panel__context">话题: {{ chat.techName }}</span>
+          </div>
+        </div>
+        <div class="chat-panel__head-actions">
+          <button
+            type="button"
+            class="chat-panel__icon-btn"
+            title="清空会话"
+            aria-label="清空会话"
+            @click="chat.resetConversation()"
+          >
+            <AppIcon name="refresh" :size="16" />
+          </button>
+          <button
+            type="button"
+            class="chat-panel__icon-btn"
+            title="收起"
+            aria-label="收起"
+            @click="chat.closePanel()"
+          >
+            <AppIcon name="close" :size="16" />
+          </button>
+        </div>
+      </header>
 
-    <div ref="listEl" class="chat-panel__list">
-      <p v-if="chat.messages.length === 0" class="chat-panel__hint">
-        你好!可以问我某个技术解决什么问题、适用什么场景,或该去哪个展台找谁交流~
-      </p>
-      <div
-        v-for="(msg, i) in chat.messages"
-        :key="i"
-        :class="[
-          'chat-bubble',
-          msg.role === 'user' ? 'chat-bubble--user' : '',
-          msg.role === 'notice' ? 'chat-bubble--notice' : '',
-        ]"
-      >
-        {{ msg.content }}
+      <div ref="listEl" class="chat-panel__list kiosk-scroll">
+        <div v-if="chat.messages.length === 0" class="chat-panel__hint">
+          <p>你好！可以问我某项技术解决什么问题、适用场景，或去哪个展台找哪位专家交流~</p>
+          <div class="chat-panel__quick">
+            <button
+              v-for="q in QUICK_ASKS"
+              :key="q"
+              type="button"
+              class="chat-quick-btn"
+              @click="sendQuick(q)"
+            >
+              {{ q }}
+            </button>
+          </div>
+        </div>
+        <div
+          v-for="(msg, i) in chat.messages"
+          :key="i"
+          :class="[
+            'chat-bubble',
+            msg.role === 'user' ? 'chat-bubble--user' : '',
+            msg.role === 'assistant' ? 'chat-bubble--assistant' : '',
+            msg.role === 'notice' ? 'chat-bubble--notice' : '',
+          ]"
+        >
+          {{ msg.content }}
+        </div>
+        <div v-if="chat.sending" class="chat-bubble chat-bubble--assistant chat-bubble--pending">
+          <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>
+          正在思考…
+        </div>
       </div>
-      <div v-if="chat.sending" class="chat-bubble chat-bubble--assistant chat-bubble--pending">正在输入…</div>
+
+      <form class="chat-panel__input" @submit.prevent="onSend">
+        <input
+          v-model="draft"
+          type="text"
+          enterkeyhint="send"
+          placeholder="输入或手写你的问题…"
+          :disabled="chat.sending"
+          @compositionstart="isComposing = true"
+          @compositionend="isComposing = false"
+        />
+        <button type="submit" :disabled="chat.sending || !draft.trim()">发送</button>
+      </form>
     </div>
-
-    <form class="chat-panel__input" @submit.prevent="onSend">
-      <input
-        v-model="draft"
-        type="text"
-        placeholder="输入你的问题…"
-        :disabled="chat.sending"
-      />
-      <button type="submit" :disabled="chat.sending || !draft.trim()">发送</button>
-    </form>
-  </div>
+  </transition>
 </template>
 
 <style scoped>
 .chat-panel {
   position: fixed;
-  right: 28px;
-  bottom: 28px;
-  /* 窄屏 / 高 DPI 缩放下不溢出视口 */
-  width: min(360px, calc(100vw - 32px));
-  height: 480px;
+  right: 26px;
+  bottom: 26px;
+  width: min(440px, calc(100vw - 32px));
+  height: min(580px, calc(100dvh - 48px));
   display: flex;
   flex-direction: column;
-  background: var(--card);
-  border-radius: 16px;
-  box-shadow: 0 12px 40px rgba(10, 20, 70, 0.45);
+  background: rgba(8, 20, 50, 0.96);
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+  border-radius: 22px;
+  box-shadow: 0 24px 64px rgba(2, 6, 23, 0.78), 0 0 32px rgba(34, 211, 238, 0.2);
   overflow: hidden;
   z-index: 100;
 }
 
-@media (max-width: 720px) {
-  .chat-panel {
-    right: 16px;
-    bottom: 16px;
-    height: min(480px, calc(100vh - 32px));
-  }
+.chat-pop-enter-active,
+.chat-pop-leave-active {
+  transition: opacity 0.24s var(--ease-out), transform 0.24s var(--ease-out);
+}
+
+.chat-pop-enter-from,
+.chat-pop-leave-to {
+  opacity: 0;
+  transform: translateY(16px) scale(0.97);
 }
 
 .chat-panel__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  background: linear-gradient(90deg, var(--primary), var(--accent));
-  color: #fff;
+  padding: 14px 18px;
+  background: linear-gradient(95deg, rgba(14, 165, 233, 0.32) 0%, rgba(59, 130, 246, 0.34) 55%, rgba(124, 58, 237, 0.34) 100%);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.24);
+  color: #ffffff;
+}
+
+.chat-panel__title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.chat-panel__avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--kiosk-grad-cta);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .chat-panel__head h4 {
-  font-size: 15px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
 }
 
 .chat-panel__context {
-  font-size: 12px;
-  opacity: 0.9;
+  display: block;
+  font-size: 12.5px;
+  color: #bae6fd;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
 }
 
 .chat-panel__head-actions {
   display: flex;
-  gap: 6px;
+  gap: 8px;
 }
 
 .chat-panel__icon-btn {
-  border: none;
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
-  width: 26px;
-  height: 26px;
+  border: 1px solid rgba(148, 197, 255, 0.3);
+  background: rgba(15, 34, 78, 0.72);
+  color: #ffffff;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+  transition: background 0.18s, border-color 0.18s;
+}
+
+.chat-panel__icon-btn:hover {
+  border-color: var(--kiosk-cyan);
+  background: rgba(34, 211, 238, 0.24);
 }
 
 .chat-panel__list {
   flex: 1;
   overflow-y: auto;
-  padding: 14px;
+  padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  background: #f4f6ff;
+  gap: 12px;
+  background: rgba(5, 13, 34, 0.72);
 }
 
 .chat-panel__hint {
-  font-size: 13px;
-  color: #7a85a8;
+  font-size: 14.5px;
+  line-height: 1.7;
+  color: var(--kiosk-text-2);
   text-align: center;
-  padding: 20px 10px;
+  padding: 20px 16px;
+  background: rgba(12, 28, 66, 0.65);
+  border: 1px dashed rgba(56, 189, 248, 0.28);
+  border-radius: 16px;
+}
+
+.chat-panel__quick {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-quick-btn {
+  min-height: 42px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  background: rgba(18, 42, 92, 0.76);
+  color: #e6f2ff;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-quick-btn:hover {
+  border-color: var(--kiosk-cyan);
+  background: rgba(26, 58, 128, 0.88);
 }
 
 .chat-bubble {
-  max-width: 82%;
-  padding: 10px 14px;
-  border-radius: 14px;
-  font-size: 14px;
-  line-height: 1.6;
+  max-width: 86%;
+  padding: 12px 16px;
+  border-radius: 16px;
+  font-size: 14.5px;
+  line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .chat-bubble--user {
   align-self: flex-end;
-  background: linear-gradient(90deg, var(--primary), var(--accent));
-  color: #fff;
+  border-bottom-right-radius: 4px;
+  background: var(--kiosk-grad-cta);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.34);
 }
 
 .chat-bubble--assistant {
   align-self: flex-start;
-  background: #ffffff;
-  color: #4a5580;
-  border: 1px solid #e3e8fb;
+  border-bottom-left-radius: 4px;
+  background: rgba(16, 36, 82, 0.9);
+  color: #eef5ff;
+  border: 1px solid rgba(56, 189, 248, 0.24);
 }
 
 .chat-bubble--notice {
   align-self: center;
   background: transparent;
-  color: #9aa4c8;
-  font-size: 12px;
+  color: var(--kiosk-text-3);
+  font-size: 12.5px;
   padding: 2px;
 }
 
 .chat-bubble--pending {
-  color: #9aa4c8;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--kiosk-text-2);
+}
+
+.typing-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.typing-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--kiosk-cyan);
+  animation: dotBounce 1.1s infinite ease-in-out;
+}
+
+.typing-dots i:nth-child(2) { animation-delay: 0.16s; }
+.typing-dots i:nth-child(3) { animation-delay: 0.32s; }
+
+@keyframes dotBounce {
+  0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+  40% { transform: scale(1); opacity: 1; }
 }
 
 .chat-panel__input {
   display: flex;
-  gap: 8px;
-  padding: 12px;
-  background: #ffffff;
-  border-top: 1px solid #e8ecfb;
+  gap: 10px;
+  padding: 12px 14px;
+  background: rgba(7, 18, 44, 0.92);
+  border-top: 1px solid rgba(56, 189, 248, 0.2);
 }
 
 .chat-panel__input input {
   flex: 1;
-  border: 1px solid #dde3f5;
+  min-height: 46px;
+  border: 1.5px solid rgba(56, 189, 248, 0.3);
+  background: rgba(14, 32, 74, 0.84);
   border-radius: 999px;
-  padding: 9px 14px;
-  font-size: 14px;
+  padding: 0 18px;
+  font-size: 15px;
+  color: #ffffff;
   outline: none;
+  caret-color: var(--kiosk-cyan);
+}
+
+.chat-panel__input input::placeholder {
+  color: var(--kiosk-text-3);
 }
 
 .chat-panel__input input:focus {
-  border-color: #7b5cff;
+  border-color: var(--kiosk-cyan);
 }
 
 .chat-panel__input button {
+  min-height: 46px;
+  padding: 0 22px;
   border: none;
   border-radius: 999px;
-  padding: 9px 18px;
-  background: linear-gradient(90deg, var(--primary), var(--accent));
-  color: #fff;
-  font-size: 14px;
+  background: var(--kiosk-grad-cta);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
   cursor: pointer;
 }
 
 .chat-panel__input button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 </style>

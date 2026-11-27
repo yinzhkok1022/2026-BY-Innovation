@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { commitImport, revalidatePptCard, validatePpt } from '../../api/admin'
 import { fetchBooths } from '../../api'
+import AppIcon from '../../components/AppIcon.vue'
 
 // 与 importer.py REQUIRED['tech'] 一致的必填字段(中文提示名)
 const REQUIRED_FIELDS = [
@@ -37,12 +38,32 @@ async function doUpload({ file }) {
   uploading.value = true
   try {
     const result = await validatePpt(file)
-    cards.value.push({ fileName: file.name, fields: result.fields, serverErrors: result.row.errors })
+    cards.value.push({
+      fileName: file.name,
+      fields: result.fields,
+      serverErrors: result.row.errors,
+      meta: result.meta || null,
+    })
   } catch (err) {
     ElMessage.error(`${file.name}: ${err.message || '解析失败'}`)
   } finally {
     uploading.value = false
   }
+}
+
+function visionBadge(meta) {
+  if (!meta) return null
+  if (meta.mode === 'vision_llm') {
+    return { type: 'success', text: `视觉识图 · 已解析 ${meta.image_count} 张图` }
+  }
+  if (meta.image_count > 0 && meta.mode === 'mock_rule') {
+    return { type: 'info', text: `离线规则 · 含 ${meta.image_count} 张图未识图` }
+  }
+  if (meta.image_count > 0) {
+    const hint = meta.vision_configured ? '视觉模型异常已回落文本' : '未配视觉模型,仅解析文本'
+    return { type: 'warning', text: `含 ${meta.image_count} 张图(${hint})` }
+  }
+  return null
 }
 
 function removeCard(index) {
@@ -93,8 +114,9 @@ onMounted(async () => {
     <header class="admin-header">
       <h1>PPT 导入</h1>
       <div class="admin-header__links">
+        <router-link to="/admin/llm" class="admin-header__link">大模型/视觉配置</router-link>
+        <router-link to="/admin/import" class="admin-header__link">Excel 导入</router-link>
         <router-link to="/admin" class="admin-header__link">← 管理后台</router-link>
-        <router-link to="/admin/import" class="admin-header__link">Excel 全表导入</router-link>
       </div>
     </header>
 
@@ -107,7 +129,9 @@ onMounted(async () => {
         :show-file-list="false"
         :http-request="doUpload"
       >
-        <div class="ppt-import-page__upload-icon">📑</div>
+        <div class="ppt-import-page__upload-icon">
+          <AppIcon name="file" :size="36" />
+        </div>
         <div class="el-upload__text">
           拖拽文件到此处,或<em>点击选择 .pptx 文件</em>({{ uploading ? '解析中…' : '抽取为预填值' }})
         </div>
@@ -124,6 +148,14 @@ onMounted(async () => {
           <span class="ppt-card__file">{{ card.fileName }}</span>
           <el-tag :type="cardValid(card) ? 'success' : 'danger'" size="small">
             {{ cardValid(card) ? '可导入' : '待补全' }}
+          </el-tag>
+          <el-tag
+            v-if="visionBadge(card.meta)"
+            :type="visionBadge(card.meta).type"
+            size="small"
+            effect="plain"
+          >
+            {{ visionBadge(card.meta).text }}
           </el-tag>
           <el-button link type="danger" size="small" @click="removeCard(index)">移除</el-button>
         </div>
@@ -222,22 +254,30 @@ onMounted(async () => {
 
 <style scoped>
 .ppt-import-page {
-  max-width: 1080px;
+  max-width: 1100px;
   margin: 0 auto;
-  padding: 40px 24px;
-  color: #4a5580;
+  padding: 32px 24px 48px;
+  color: var(--ink-600);
 }
 
 .admin-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px 22px;
+  margin-bottom: 22px;
+  box-shadow: var(--shadow-sm);
 }
 
 .admin-header h1 {
-  color: #1f2a55;
-  font-size: 24px;
+  color: var(--ink-900);
+  font-size: 20px;
+  font-weight: 700;
 }
 
 .admin-header__links {
@@ -246,24 +286,37 @@ onMounted(async () => {
 }
 
 .admin-header__link {
-  color: #6d5bd0;
+  color: var(--brand-purple);
   text-decoration: none;
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.admin-header__link:hover {
+  text-decoration: underline;
 }
 
 .ppt-import-step {
   margin-bottom: 18px;
+  border-radius: 16px;
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-sm);
 }
 
 .ppt-import-page__upload-icon {
-  font-size: 40px;
-  margin-bottom: 8px;
+  color: var(--accent);
+  margin-bottom: 10px;
+  display: inline-flex;
+  padding: 12px;
+  border-radius: 14px;
+  background: #f3ecff;
 }
 
 .ppt-card {
-  border: 1px solid #e5e9f5;
-  border-radius: 10px;
-  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+  border-radius: 12px;
+  padding: 16px 18px;
   margin-bottom: 14px;
 }
 
@@ -275,8 +328,8 @@ onMounted(async () => {
 }
 
 .ppt-card__file {
-  font-weight: 600;
-  color: #1f2a55;
+  font-weight: 700;
+  color: var(--ink-900);
 }
 
 .ppt-card__alert {
@@ -308,7 +361,7 @@ onMounted(async () => {
 .ppt-import-page__result {
   text-align: left;
   font-size: 14px;
-  color: #4a5580;
+  color: var(--ink-600);
   line-height: 1.9;
 }
 </style>

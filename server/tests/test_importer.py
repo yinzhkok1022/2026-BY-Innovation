@@ -1,4 +1,4 @@
-"""Excel 三表导入的契约测试(模板/校验/合并)。"""
+"""Excel 单表导入的契约测试(模板/解析/校验/合并/忽略列与安全复核)。"""
 
 import io
 import shutil
@@ -8,7 +8,7 @@ import openpyxl
 import pytest
 
 from app.data_store import get_tech, load_library
-from app.importer import HEADERS
+from app.importer import HEADERS, IGNORED_HEADERS, TEMPLATE_SHEET_TITLE
 
 
 @pytest.fixture
@@ -21,21 +21,13 @@ def isolated_lib(tmp_path, monkeypatch):
     return dst
 
 
-def build_workbook(tech_rows=(), booth_rows=(), expert_rows=()):
+def build_workbook(tech_rows=(), sheet_title=TEMPLATE_SHEET_TITLE, headers=None):
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "技术成果"
-    ws.append(HEADERS["tech"])
+    ws.title = sheet_title
+    ws.append(headers if headers is not None else HEADERS["tech"])
     for row in tech_rows:
         ws.append(row)
-    for title, headers, rows in (
-        ("展台", HEADERS["booth"], booth_rows),
-        ("专家", HEADERS["expert"], expert_rows),
-    ):
-        sheet = wb.create_sheet(title)
-        sheet.append(headers)
-        for row in rows:
-            sheet.append(row)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -43,10 +35,20 @@ def build_workbook(tech_rows=(), booth_rows=(), expert_rows=()):
 
 def make_tech_row(**overrides):
     values = {
-        "技术编号": "T021", "技术名称": "测试新成果", "所属部门": "智能制造部",
-        "技术领域": "人工智能", "技术简介": "测试用简介", "核心技术": "测试核心技术",
-        "解决的问题": "测试问题", "应用场景": "测试场景", "技术优势": "测试优势",
-        "落地案例": "测试案例", "展台编号": "A12",
+        "技术编号": "T021",
+        "部门": "智能制造部",
+        "技术第一贡献人": "王工",
+        "标题": "测试新成果",
+        "技术领域": "人工智能",
+        "技术简介": "测试用简介",
+        "可解决的业务问题": "测试业务问题",
+        "复制/推广情况": "已在2个车间试点推广",
+        "分部推荐排序": "1",
+        "推荐理由": "效果显著且易于复用",
+        "对哪些技术方向有诉求": "视觉算法、边缘推理",
+        "合作方式": "跨部门联合试点",
+        "技术展联系人": "赵助理",
+        "展台编号": "A12",
     }
     values.update(overrides)
     return [values[h] for h in HEADERS["tech"]]
@@ -65,23 +67,70 @@ async def test_template_has_verbatim_headers_and_example(client, admin_headers):
     r = await client.get("/api/admin/template", headers=admin_headers)
     assert r.status_code == 200
     wb = openpyxl.load_workbook(io.BytesIO(r.content))
-    assert wb.sheetnames == ["技术成果", "展台", "专家"]
-    sheet_key = {"技术成果": "tech", "展台": "booth", "专家": "expert"}
-    for title, key in sheet_key.items():
-        headers = [c.value for c in wb[title][1]]
-        assert headers == HEADERS[key]
-    tech_example = [c.value for c in wb["技术成果"][2]]
+    assert wb.sheetnames == [TEMPLATE_SHEET_TITLE]
+    headers = [c.value for c in wb[TEMPLATE_SHEET_TITLE][1]]
+    assert headers == HEADERS["tech"]
+    tech_example = [c.value for c in wb[TEMPLATE_SHEET_TITLE][2]]
     assert tech_example[0] == "T001"
-    assert tech_example[1] == "自适应协作机器人系统"
+    assert tech_example[1] == "智能制造部"
+    assert tech_example[2] == "张老师"
+    assert tech_example[3] == "自适应协作机器人系统"
     assert tech_example[-1] == "A12"
+
+
+async def test_parse_and_commit_ignore_dropped_columns(client, isolated_lib, admin_headers):
+    """「分部推荐排序」「技术展联系人」在解析与落库阶段均必须丢弃,其余新字段完整保存。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(分部推荐排序="第1名", 技术展联系人="不保存的联系人"),
+    ])
+    validate_resp = await upload(client, content, headers=admin_headers)
+    assert validate_resp.status_code == 200
+    row = validate_resp.json()["rows"][0]
+    assert row["status"] == "ok"
+    data = row["data"]
+    assert data["contributor"] == "王工"
+    assert data["promotion"] == "已在2个车间试点推广"
+    assert data["recommend_reason"] == "效果显著且易于复用"
+    assert data["tech_demands"] == "视觉算法、边缘推理"
+    assert data["cooperation_mode"] == "跨部门联合试点"
+    for dropped in IGNORED_HEADERS:
+        assert dropped not in data
+    assert "不保存的联系人" not in str(data)
+    assert "第1名" not in str(data)
+
+    commit_resp = await client.post(
+        "/api/admin/import/commit",
+        json={"rows": [row]},
+        headers=admin_headers,
+    )
+    assert commit_resp.status_code == 200
+    saved = get_tech(load_library(), "T021")
+    assert saved is not None
+    assert saved["contributor"] == "王工"
+    assert saved["promotion"] == "已在2个车间试点推广"
+    assert saved["recommend_reason"] == "效果显著且易于复用"
+    assert saved["tech_demands"] == "视觉算法、边缘推理"
+    assert saved["cooperation_mode"] == "跨部门联合试点"
+    assert "不保存的联系人" not in str(saved)
+    assert "第1名" not in str(saved)
+
+
+async def test_parse_recognizes_arbitrary_sheet_name(client, admin_headers):
+    """单表导入按表头自动识别工作表,不强依赖固定工作表名。"""
+    content = build_workbook(tech_rows=[make_tech_row()], sheet_title="2026技术征集表")
+    r = await upload(client, content, headers=admin_headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["summary"]["ok"] == 1
+    assert body["rows"][0]["data"]["id"] == "T021"
 
 
 async def test_validate_catches_errors(client, admin_headers):
     content = build_workbook(tech_rows=[
-        make_tech_row(),                                   # 行1 合法
-        make_tech_row(技术编号="T022", 技术名称=None),      # 行2 名称缺失
-        make_tech_row(技术编号="T023", 展台编号="Z99"),     # 行3 展台不存在
-        make_tech_row(技术编号="T021"),                     # 行4 与行1 重复
+        make_tech_row(),                                 # 行1 合法
+        make_tech_row(技术编号="T022", 标题=None),        # 行2 标题缺失
+        make_tech_row(技术编号="T023", 展台编号="Z99"),   # 行3 展台不存在
+        make_tech_row(技术编号="T021"),                   # 行4 与行1 重复
     ])
     r = await upload(client, content, headers=admin_headers)
     assert r.status_code == 200
@@ -90,10 +139,11 @@ async def test_validate_catches_errors(client, admin_headers):
     assert body["rows"][0]["status"] == "ok"
     statuses = [row["status"] for row in body["rows"]]
     assert statuses == ["ok", "error", "error", "error"]
+    assert "标题" in ";".join(body["rows"][1]["errors"])
 
 
 async def test_validate_warns_unknown_department(client, admin_headers):
-    content = build_workbook(tech_rows=[make_tech_row(所属部门="未来技术部")])
+    content = build_workbook(tech_rows=[make_tech_row(部门="未来技术部")])
     body = (await upload(client, content, headers=admin_headers)).json()
     assert body["summary"]["warning"] == 1
     assert body["rows"][0]["status"] == "warning"
@@ -103,25 +153,12 @@ async def test_validate_warns_unknown_department(client, admin_headers):
 async def test_validate_error_row_id_does_not_block_valid_row(client, admin_headers):
     """error 行的编号不占用重复集合:后续同编号的合法行不得被误判重复。"""
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T500", 技术名称=None),  # 行1 缺名称 → error
-        make_tech_row(技术编号="T500"),                 # 行2 合法,应放行
+        make_tech_row(技术编号="T500", 标题=None),  # 行1 缺标题 → error
+        make_tech_row(技术编号="T500"),             # 行2 合法,应放行
     ])
     body = (await upload(client, content, headers=admin_headers)).json()
     statuses = [row["status"] for row in body["rows"]]
     assert statuses == ["error", "ok"]
-
-
-async def test_validate_tech_referencing_broken_booth_is_error(client, admin_headers):
-    """技术行引用批次内"自身校验失败"的展台时,技术行必须报错(该展台不会入库)。"""
-    content = build_workbook(
-        tech_rows=[make_tech_row(技术编号="T500", 展台编号="Z10")],
-        booth_rows=[["Z10", None, "智能制造部", "AI技术区", "一层东侧", "简介"]],  # 名称缺失
-    )
-    body = (await upload(client, content, headers=admin_headers)).json()
-    by_sheet = {row["sheet"]: row for row in body["rows"]}
-    assert by_sheet["booth"]["status"] == "error"
-    assert by_sheet["tech"]["status"] == "error"
-    assert any("Z10" in e for e in by_sheet["tech"]["errors"])
 
 
 async def test_validate_flags_existing_library_id(client, admin_headers):
@@ -131,7 +168,7 @@ async def test_validate_flags_existing_library_id(client, admin_headers):
 
 
 async def test_commit_merges_and_new_department(client, isolated_lib, admin_headers):
-    content = build_workbook(tech_rows=[make_tech_row(所属部门="未来技术部")])
+    content = build_workbook(tech_rows=[make_tech_row(部门="未来技术部")])
     validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
     r = await client.post("/api/admin/import/commit",
@@ -181,17 +218,27 @@ async def test_validate_rejects_oversized_upload(client, admin_headers, monkeypa
     assert "10MB" in r.json()["detail"] or "上限" in r.json()["detail"]
 
 
-async def test_imported_tech_is_recommendable(client, isolated_lib, admin_headers):
-    """缝合测试:导入成功后,推荐链路与全部技术接口不得因缺字段崩溃(模板无 tags 列)。"""
-    content = build_workbook(tech_rows=[make_tech_row()])
+async def test_imported_tech_is_recommendable_and_viewable(client, isolated_lib, admin_headers):
+    """缝合测试:导入成功后,推荐链路、详情接口与全部技术接口均可用且支持新字段检索。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(对哪些技术方向有诉求="光子计算协同"),
+    ])
     validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
     commit = await client.post("/api/admin/import/commit",
                                json={"rows": ok_rows}, headers=admin_headers)
     assert commit.json()["added"]["techs"] == 1
 
-    recommend_resp = await client.post("/api/recommend", json={"query": "测试新成果"})
+    recommend_resp = await client.post("/api/recommend", json={"query": "光子计算协同"})
     assert recommend_resp.status_code == 200, recommend_resp.text
+    assert any(c["tech_id"] == "T021" for c in recommend_resp.json()["cards"])
+
+    detail_resp = await client.get("/api/techs/T021")
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["tech"]["contributor"] == "王工"
+    assert detail["tech"]["cooperation_mode"] == "跨部门联合试点"
+    assert len(detail["suggested_questions"]) == 3
 
     techs_resp = await client.get("/api/techs")
     imported = next(t for t in techs_resp.json() if t["id"] == "T021")
@@ -216,9 +263,17 @@ async def test_validate_rejects_workbook_without_template_sheets(client, admin_h
 
 def make_commit_data(**overrides):
     data = {
-        "id": "T021", "name": "测试新成果", "department": "智能制造部", "field": "人工智能",
-        "summary": "测试用简介", "core_tech": "测试核心技术", "problems": "测试问题",
-        "scenarios": "测试场景", "advantages": "测试优势", "cases": "测试案例",
+        "id": "T021",
+        "name": "测试新成果",
+        "department": "智能制造部",
+        "contributor": "王工",
+        "field": "人工智能",
+        "summary": "测试用简介",
+        "problems": "测试问题",
+        "promotion": "测试推广情况",
+        "recommend_reason": "测试推荐理由",
+        "tech_demands": "测试技术诉求",
+        "cooperation_mode": "测试合作方式",
         "booth_id": "A12",
     }
     data.update(overrides)
@@ -241,7 +296,7 @@ async def test_commit_rejects_malformed_rows_without_writing(client, isolated_li
     """绕过 validate 直接提交残缺行时,服务端复核必须 400 且不落库。"""
     before = library_snapshot(isolated_lib)
     r = await client.post("/api/admin/import/commit", json=commit_payload([
-        {"sheet": "tech", "data": {"id": "T999", "booth_id": "A12"}},  # 缺名称等必填
+        {"sheet": "tech", "data": {"id": "T999", "booth_id": "A12"}},  # 缺标题等必填
     ]), headers=admin_headers)
     assert r.status_code == 400
     assert "必填字段缺失" in r.json()["detail"]
@@ -256,33 +311,33 @@ async def test_commit_rejects_dangling_booth_reference(client, isolated_lib, adm
     assert "Z99" in r.json()["detail"]
 
 
-async def test_commit_allows_same_batch_booth_reference(client, isolated_lib, admin_headers):
-    """同请求内先提交展台、技术行引用该展台,应当放行。"""
-    booth = {"id": "Z99", "name": "新展台", "department": "智能制造部", "location": "新增位置"}
-    r = await client.post("/api/admin/import/commit", json=commit_payload([
-        {"sheet": "booth", "data": booth},
-        {"sheet": "tech", "data": make_commit_data(booth_id="Z99")},
-    ]), headers=admin_headers)
-    assert r.status_code == 200, r.text
-    assert r.json()["added"]["booths"] == 1
-
-
 async def test_commit_rejects_unknown_sheet(client, admin_headers):
-    r = await client.post("/api/admin/import/commit", json={"rows": [
-        {"row_id": 1, "sheet": "foo", "status": "ok", "data": {"id": "X1"}},
-    ]}, headers=admin_headers)
-    assert r.status_code == 422
+    for bad_sheet in ("foo", "booth", "expert"):
+        r = await client.post("/api/admin/import/commit", json={"rows": [
+            {"row_id": 1, "sheet": bad_sheet, "status": "ok", "data": {"id": "X1"}},
+        ]}, headers=admin_headers)
+        assert r.status_code == 422
 
 
-async def test_commit_strips_injected_fields(client, isolated_lib, admin_headers):
-    """data 携带模板外键(注入 tags/x/evil)时,白名单必须剥离。"""
-    injected = {**make_commit_data(), "evil": "注入", "tags": ["伪造"], "x": 999}
+async def test_commit_strips_injected_and_ignored_fields(client, isolated_lib, admin_headers):
+    """data 携带模板外键或被丢弃列时,白名单必须剥离。"""
+    injected = {
+        **make_commit_data(),
+        "evil": "注入",
+        "tags": ["伪造"],
+        "x": 999,
+        "分部推荐排序": "1",
+        "技术展联系人": "张三",
+        "dept_rank": "1",
+        "expo_contact": "张三",
+    }
     r = await client.post("/api/admin/import/commit", json=commit_payload([
         {"sheet": "tech", "data": injected},
     ]), headers=admin_headers)
     assert r.status_code == 200, r.text
     tech = get_tech(load_library(), "T021")
-    assert "evil" not in tech and "x" not in tech
+    for forbidden in ("evil", "x", "分部推荐排序", "技术展联系人", "dept_rank", "expo_contact"):
+        assert forbidden not in tech
     assert tech["tags"] == []
 
 
@@ -300,62 +355,3 @@ async def test_commit_rejects_over_500_rows(client, admin_headers):
     r = await client.post("/api/admin/import/commit", json={"rows": rows},
                           headers=admin_headers)
     assert r.status_code == 422
-
-
-# ---- 占位坐标与批次校验语义(P2-16/P2-17) ----
-
-
-def make_booth_data(**overrides):
-    data = {
-        "id": "Z10", "name": "测试新展台", "department": "智能制造部",
-        "zone": "AI技术区", "location": "一层东北角", "intro": "测试展台简介",
-    }
-    data.update(overrides)
-    return data
-
-
-def _rects_overlap(a, b) -> bool:
-    ax1, ay1, ax2, ay2 = a
-    bx1, by1, bx2, by2 = b
-    return ax1 < bx2 and bx1 < ax2 and ay1 < by2 and by1 < ay2
-
-
-async def test_commit_placeholder_no_overlap_across_batches(client, isolated_lib, admin_headers):
-    """分两批各导入一个展台:占位坐标不得叠在同一位置(旧实现两批都放 (4,50))。"""
-    for booth_id in ("Z10", "Z11"):
-        r = await client.post("/api/admin/import/commit", json=commit_payload([
-            {"sheet": "booth", "data": make_booth_data(id=booth_id)},
-        ]), headers=admin_headers)
-        assert r.status_code == 200, r.text
-    lib = load_library()
-    placed = [b for b in lib["booths"] if b["id"] in ("Z10", "Z11")]
-    assert len(placed) == 2
-    first, second = placed
-    assert (first["x"], first["y"]) != (second["x"], second["y"])
-    assert not _rects_overlap(
-        (first["x"], first["y"], first["x"] + first["w"], first["y"] + first["h"]),
-        (second["x"], second["y"], second["x"] + second["w"], second["y"] + second["h"]),
-    )
-
-
-async def test_commit_placeholder_rects_never_overlap(client, isolated_lib, admin_headers):
-    """单批导入 8 个展台(超过一行 7 格):任意两个占位矩形不得相交,也不得与种子展台相交。"""
-    rows = [{"sheet": "booth", "data": make_booth_data(id=f"Z{i:02d}")}
-            for i in range(1, 9)]
-    r = await client.post("/api/admin/import/commit", json=commit_payload(rows),
-                          headers=admin_headers)
-    assert r.status_code == 200, r.text
-    lib = load_library()
-    placed = [b for b in lib["booths"] if b["id"].startswith("Z")]
-    assert len(placed) == 8
-    new_rects = [(b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"]) for b in placed]
-    for i in range(len(new_rects)):
-        for j in range(i + 1, len(new_rects)):
-            assert not _rects_overlap(new_rects[i], new_rects[j]), f"占位格 {i} 与 {j} 重叠"
-    seed_rects = [
-        (b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"])
-        for b in lib["booths"] if not b["id"].startswith("Z")
-    ]
-    for seed in seed_rects:
-        for new in new_rects:
-            assert not _rects_overlap(seed, new)

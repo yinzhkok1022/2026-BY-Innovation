@@ -7,9 +7,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 
 export const API_BASE = 'http://127.0.0.1:8000'
 
-/** 收藏数据在 localStorage 中的键,与 stores/favorites.js 保持一致 */
-export const FAV_KEY = 'innovation-favorites'
-
 /** 管理后台测试账号,与 server/.env.example 的默认值一致 */
 export const ADMIN_USERNAME = 'admin'
 export const ADMIN_PASSWORD = 'admin123'

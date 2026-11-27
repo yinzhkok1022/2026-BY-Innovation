@@ -1,28 +1,36 @@
 <script setup>
+import AppIcon from './AppIcon.vue'
+
 const navItems = [
-  { label: '智能推荐', to: '/', icon: 'M3 11.5 12 4l9 7.5M5.5 10.5V20h13v-9.5' },
-  { label: '展台地图', to: '/map', icon: 'M12 21s-6.5-5.4-6.5-10.2A6.5 6.5 0 0 1 12 4a6.5 6.5 0 0 1 6.5 6.8C18.5 15.6 12 21 12 21zM12 12.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4z' },
-  { label: '全部技术', to: '/all', icon: 'M4 6h16M4 12h16M4 18h10' },
-  { label: '我的收藏', to: '/favorites', icon: 'M12 4l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 9.7l5.4-.8z' },
-  { label: '关于我们', to: '/about', icon: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 8h.01M11 12h1v5h1' },
+  { label: '智能推荐', to: '/', icon: 'home' },
+  { label: '展台地图', to: '/map', icon: 'map' },
+  { label: '全部技术', to: '/all', icon: 'list' },
 ]
 </script>
 
 <template>
   <aside class="side-nav">
-    <div class="side-nav__brand">
-      <img class="side-nav__logo" src="../assets/img/logo.png" alt="" aria-hidden="true" />
-      <div class="side-nav__brand-text">Innovation Expo<br />2026</div>
+    <div class="side-nav__top">
+      <div class="side-nav__brand">
+        <div class="side-nav__logo-wrap">
+          <img class="side-nav__logo" src="../assets/img/logo.png" alt="" aria-hidden="true" />
+        </div>
+        <div class="side-nav__brand-text">
+          <span>Innovation Expo</span>
+          <span class="side-nav__year">2026</span>
+        </div>
+      </div>
+      <nav class="side-nav__menu" aria-label="主导航">
+        <router-link v-for="item in navItems" :key="item.to" :to="item.to" class="side-nav__item">
+          <AppIcon :name="item.icon" :size="18" />
+          <span>{{ item.label }}</span>
+        </router-link>
+      </nav>
     </div>
-    <nav class="side-nav__menu">
-      <router-link v-for="item in navItems" :key="item.to" :to="item.to" class="side-nav__item">
-        <svg viewBox="0 0 24 24" class="side-nav__icon" aria-hidden="true">
-          <path :d="item.icon" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        {{ item.label }}
-      </router-link>
-    </nav>
-    <div class="side-nav__slogan">探索创新<br />连接未来</div>
+
+    <div class="side-nav__footer">
+      <div class="side-nav__slogan">探索创新<br />连接未来</div>
+    </div>
     <img class="side-nav__skyline" src="../assets/img/skyline.png" alt="" aria-hidden="true" />
   </aside>
 </template>
@@ -32,26 +40,23 @@ const navItems = [
   position: sticky;
   top: 0;
   height: 100vh;
-  width: 220px;
+  width: 224px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, #1b2a6b 0%, var(--bg) 45%, #3b2a86 100%);
+  justify-content: space-between;
+  background:
+    radial-gradient(circle at 18% 10%, rgba(92, 132, 255, 0.28) 0%, transparent 48%),
+    radial-gradient(circle at 86% 82%, rgba(123, 92, 255, 0.34) 0%, transparent 50%),
+    linear-gradient(180deg, #172566 0%, #0e1640 48%, #261f6b 100%);
   border-right: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 28px 16px 20px;
+  padding: 28px 16px 24px;
   overflow: hidden;
 }
 
-.side-nav__skyline {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  width: 100%;
-  height: 195px;
-  object-fit: cover;
-  object-position: bottom;
-  pointer-events: none;
+.side-nav__top {
+  position: relative;
+  z-index: 2;
 }
 
 .side-nav__brand {
@@ -62,70 +67,114 @@ const navItems = [
   margin-bottom: 40px;
 }
 
+.side-nav__logo-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 0 18px rgba(96, 165, 250, 0.38));
+}
+
 .side-nav__logo {
-  width: 64px;
-  height: 56px;
+  width: 62px;
+  height: 54px;
   object-fit: contain;
   mix-blend-mode: screen;
 }
 
 .side-nav__brand-text {
-  text-align: center;
-  font-size: 15px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 14.5px;
   font-weight: 700;
-  color: #dfe6ff;
-  letter-spacing: 1px;
-  line-height: 1.4;
+  color: #eef2ff;
+  letter-spacing: 0.8px;
+  line-height: 1.3;
+}
+
+.side-nav__year {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 3px;
+  color: rgba(199, 210, 254, 0.82);
 }
 
 .side-nav__menu {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .side-nav__item {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 13px 16px;
-  border-radius: 12px;
-  color: #b9c2ea;
+  padding: 12px 16px;
+  border-radius: 13px;
+  border: 1px solid transparent;
+  color: #b7c3eb;
   text-decoration: none;
-  font-size: 15px;
-  transition: background 0.2s, color 0.2s;
-}
-
-.side-nav__icon {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
+  font-size: 14.5px;
+  font-weight: 500;
+  transition: background 0.22s var(--ease-out), color 0.22s, border-color 0.22s, box-shadow 0.22s, transform 0.22s;
 }
 
 .side-nav__item:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.09);
   color: #ffffff;
 }
 
-.side-nav__item.router-link-active {
-  background: rgba(255, 255, 255, 0.92);
-  color: #2b3a8f;
+/* 贴合示意图的蓝紫发光渐变胶囊激活态 */
+.side-nav__item.router-link-exact-active,
+.side-nav__item.router-link-active:not([href='/']) {
+  background: linear-gradient(95deg, rgba(76, 111, 255, 0.94) 0%, rgba(123, 92, 255, 0.9) 100%);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
   font-weight: 600;
-  box-shadow: 0 4px 14px rgba(76, 111, 255, 0.35);
+  box-shadow:
+    0 8px 22px rgba(76, 111, 255, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+.side-nav__footer {
+  position: relative;
+  z-index: 2;
+  padding-bottom: 168px;
+  text-align: center;
 }
 
 .side-nav__slogan {
-  position: relative;
-  z-index: 1;
-  margin-top: auto;
-  margin-bottom: 215px;
   font-size: 15px;
   font-weight: 600;
-  line-height: 1.9;
-  text-align: center;
-  background: linear-gradient(90deg, #6ea8ff, #b18cff);
+  line-height: 1.85;
+  letter-spacing: 1.6px;
+  background: linear-gradient(90deg, #7dd3fc 0%, #a5b4fc 52%, #d8b4fe 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+.side-nav__skyline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 184px;
+  object-fit: cover;
+  object-position: bottom;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+@media (max-height: 700px) {
+  .side-nav__footer {
+    padding-bottom: 120px;
+  }
+
+  .side-nav__skyline {
+    height: 136px;
+  }
 }
 </style>

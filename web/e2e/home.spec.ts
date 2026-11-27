@@ -1,79 +1,113 @@
 import { expect, test } from '@playwright/test'
-import { FAV_KEY, freshPage } from './helpers'
+import { freshPage } from './helpers'
 
 /**
- * 看护范围:首页(参观端入口)
- * - 浏览态完整展示 20 条技术成果、侧栏展台迷你地图与热门标签
- * - 智能推荐:输入需求 → 骨架屏 → 推荐卡片(序号 + 推荐理由)
- * - 空输入不触发请求
- * - 热门标签一键带入并搜索
- * - 卡片收藏写入 localStorage、查看详情正确跳转
+ * 看护范围:电子屏首页(AI 合作撮合官单页闭环)
+ * - 待机态一屏呈现 3 条精选创新成果、手写多行输入框、快捷提问词、多选需求标签与展馆速览入口
+ * - 自然语言匹配:输入需求 → 3 张带百分比圆环与「最佳推荐」角标的结果卡(匹配度非递增)
+ * - 零打字匹配:仅点选多选需求标签(含「其他 ∨」展开池)即可一键匹配
+ * - 快捷提问词一键填入并触发匹配
+ * - 空输入且未选标签点击「一键匹配」保持待机态
+ * - 点击卡片/「查看详情」在当前屏滑出详情抽屉,关闭后输入与推荐结果完整保留
+ * - 展馆速览抽屉切换「全部技术成果」与「展馆展台图」
  */
 
 test.beforeEach(async ({ page }) => {
   await freshPage(page)
 })
 
-test('浏览态展示 20 条技术成果与侧栏信息', async ({ page }) => {
-  await expect(page.getByRole('heading', { name: '全部技术成果' })).toBeVisible()
-  const cards = page.locator('.results-panel article')
-  await expect(cards).toHaveCount(20)
-  // 浏览态不显示推荐序号
-  await expect(page.locator('.tech-card__rank')).toHaveCount(0)
-  // 侧栏:迷你地图渲染全部 10 个展台(A12/E05 抽查)+ 展台地图入口 + 8 个热门标签
-  const miniMap = page.getByRole('complementary').getByRole('img', { name: '展台迷你地图' })
-  await expect(miniMap).toBeVisible()
-  await expect(miniMap).toContainText('A12')
-  await expect(miniMap).toContainText('E05')
-  await expect(page.getByRole('complementary').getByRole('link', { name: '点击查看展台地图 →' })).toBeVisible()
-  await expect(page.getByRole('complementary').getByRole('button', { name: '人工智能' })).toBeVisible()
-})
-
-test('智能推荐返回带序号与推荐理由的结果卡', async ({ page }) => {
-  await page.getByRole('textbox').fill('机器人自动化')
-  await page.getByRole('button', { name: '智能推荐 →' }).click()
-  await expect(page.getByRole('heading', { name: '为你推荐以下技术' })).toBeVisible()
-  const cards = page.locator('.results-panel article')
+test('待机态一屏展示 3 条精选成果、输入区与多选标签', async ({ page }) => {
+  await expect(page.getByRole('heading', { name: '2026年北研创新技术展' })).toBeVisible()
+  await expect(page.getByText('聚AI全栈之力，筑安全技术之基，成全要素创新之势')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '告诉我你的技术需求' })).toBeVisible()
+  const cards = page.locator('.match-cards-stack article')
   await expect(cards).toHaveCount(3)
-  // 第一名固定为自适应协作机器人系统,且带推荐理由与序号
   await expect(cards.first().getByRole('heading')).toHaveText('自适应协作机器人系统')
-  await expect(cards.first().locator('.tech-card__rank')).toHaveText('1')
-  await expect(cards.first().locator('.tech-card__reason, p').filter({ hasText: '与「机器人自动化」' })).toBeVisible()
+  // 快捷提问词(由成果库动态生成 4 条)与多选标签可见
+  await expect(page.getByTestId('quick-prompt-chip')).toHaveCount(4)
+  await expect(page.locator('.demand-tags__grid .tag-chip', { hasText: '人工智能' }).first()).toBeVisible()
+  await expect(page.getByTestId('more-tags-btn')).toBeVisible()
 })
 
-test('空输入点击智能推荐不改变浏览态', async ({ page }) => {
-  await page.getByRole('button', { name: '智能推荐 →' }).click()
-  await expect(page.getByRole('heading', { name: '全部技术成果' })).toBeVisible()
-  await expect(page.locator('.results-panel article')).toHaveCount(20)
+test('输入需求一键匹配返回带百分比圆环与最佳推荐角标的结果卡', async ({ page }) => {
+  await page.getByRole('textbox', { name: '描述你的技术需求' }).fill('机器人自动化')
+  await page.getByTestId('match-submit-btn').click()
+
+  await expect(page.getByRole('heading', { name: /为你找到\s*3\s*个最佳合作推荐/ })).toBeVisible()
+  const cards = page.locator('.match-cards-stack article')
+  await expect(cards).toHaveCount(3)
+
+  // 第一名有「最佳推荐」角标、固定命中自适应协作机器人系统、带匹配理由
+  await expect(cards.first().locator('.match-card__ribbon')).toContainText('最佳推荐')
+  await expect(cards.first().getByRole('heading')).toHaveText('自适应协作机器人系统')
+  await expect(cards.first().locator('.match-card__reason')).toContainText('与「机器人自动化」')
+
+  // 3 张卡均展示 60%-98% 百分比圆环且降序排列
+  const scoreTexts = await page.getByTestId('match-score').allTextContents()
+  expect(scoreTexts).toHaveLength(3)
+  const scores = scoreTexts.map((t) => Number.parseInt(t.replace('%', ''), 10))
+  for (const s of scores) {
+    expect(s).toBeGreaterThanOrEqual(60)
+    expect(s).toBeLessThanOrEqual(98)
+  }
+  expect(scores[0]).toBeGreaterThanOrEqual(scores[1])
+  expect(scores[1]).toBeGreaterThanOrEqual(scores[2])
 })
 
-test('热门标签一键带入并触发推荐', async ({ page }) => {
-  await page.getByRole('complementary').getByRole('button', { name: '人工智能' }).click()
-  await expect(page.getByRole('textbox')).toHaveValue('人工智能')
-  await expect(page.getByRole('heading', { name: '为你推荐以下技术' })).toBeVisible()
-  await expect(page.locator('.results-panel article').first().getByRole('heading')).toHaveText('自适应协作机器人系统')
+test('零打字场景:仅勾选需求标签也可一键匹配,且支持展开其他标签', async ({ page }) => {
+  await page.locator('.demand-tags__grid .tag-chip', { hasText: '新能源' }).first().click()
+  await page.getByTestId('more-tags-btn').click()
+  await page.locator('.more-tags-popover .tag-chip', { hasText: '储能' }).first().click()
+  await page.getByTestId('match-submit-btn').click()
+
+  await expect(page.getByRole('heading', { name: /为你找到\s*\d+\s*个最佳合作推荐/ })).toBeVisible()
+  await expect(page.locator('.match-cards-stack article').first().getByRole('heading')).toHaveText('高效储能技术')
+  await expect(page.getByTestId('match-score').first()).toContainText('%')
 })
 
-test('卡片收藏写入 localStorage 并可在详情页看到已收藏', async ({ page }) => {
-  const firstCard = page.locator('.results-panel article').first()
-  await firstCard.getByTitle('收藏').click()
-  await expect(firstCard.getByTitle('取消收藏')).toBeVisible()
-  const ids = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || '[]'), FAV_KEY)
-  expect(ids).toContain('T001')
-  // 详情页收藏按钮呈已收藏状态
-  await page.goto('/tech/T001')
-  await expect(page.getByRole('button', { name: '★ 已收藏' })).toBeVisible()
+test('点击动态生成的快捷提问词直接填入并触发智能匹配', async ({ page }) => {
+  const firstChip = page.getByTestId('quick-prompt-chip').first()
+  const label = (await firstChip.textContent())?.trim() || ''
+  expect(label.length).toBeGreaterThan(0)
+  await firstChip.click()
+  await expect(page.getByRole('textbox', { name: '描述你的技术需求' })).toHaveValue(new RegExp(label.replace(/…$/, '')))
+  await expect(page.getByRole('heading', { name: /为你找到\s*\d+\s*个最佳合作推荐/ })).toBeVisible()
+  await expect(page.getByTestId('match-score').first()).toContainText('%')
 })
 
-test('查看详情跳转到对应技术详情页', async ({ page }) => {
-  await page.locator('.results-panel article').first().getByRole('button', { name: '查看详情 →' }).click()
-  await expect(page).toHaveURL(/\/tech\/T001$/)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('自适应协作机器人系统')
+test('空输入且未选标签点击一键匹配保持待机态', async ({ page }) => {
+  await page.getByTestId('match-submit-btn').click()
+  await expect(page.getByRole('heading', { name: /精选\s*3\s*个热门创新成果/ })).toBeVisible()
+  await expect(page.getByTestId('match-score')).toHaveCount(0)
 })
 
-test('关于我们页面正常渲染', async ({ page }) => {
-  await page.getByRole('link', { name: '关于我们' }).click()
-  await expect(page).toHaveURL(/\/about$/)
-  await expect(page.getByRole('heading', { name: '关于我们' })).toBeVisible()
-  await expect(page.getByText('AI 智能导航')).toBeVisible()
+test('点击查看详情滑出详情抽屉,关闭后保留当前匹配结果', async ({ page }) => {
+  await page.getByRole('textbox', { name: '描述你的技术需求' }).fill('机器人自动化')
+  await page.getByTestId('match-submit-btn').click()
+  await expect(page.getByRole('heading', { name: /为你找到\s*3\s*个最佳合作推荐/ })).toBeVisible()
+
+  await page.locator('.match-cards-stack article').first().getByRole('button', { name: '查看详情' }).click()
+  const drawer = page.getByTestId('tech-detail-drawer')
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByRole('heading', { name: '自适应协作机器人系统' })).toBeVisible()
+  await expect(drawer).toContainText('智能制造展台')
+  await expect(drawer).toContainText('张老师')
+
+  // 关闭抽屉回到单页主屏,原有输入与结果仍在
+  await page.getByTestId('drawer-close-back').click()
+  await expect(drawer).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: '描述你的技术需求' })).toHaveValue('机器人自动化')
+  await expect(page.locator('.match-cards-stack article')).toHaveCount(3)
+})
+
+test('展馆速览抽屉支持浏览全部技术与切换展台平面图', async ({ page }) => {
+  await page.getByTestId('dock-all-btn').click()
+  const explore = page.getByTestId('quick-explore-drawer')
+  await expect(explore).toBeVisible()
+  await expect(explore.locator('.mini-tech-card')).toHaveCount(20)
+
+  await explore.getByRole('tab', { name: /展馆展台图/ }).click()
+  await expect(explore.locator('.kiosk-map-booth')).toHaveCount(10)
+  await explore.locator('.kiosk-map-booth').filter({ hasText: 'C10' }).click()
+  await expect(explore.locator('.explore-booth-detail h3')).toHaveText('清洁能源展台')
 })

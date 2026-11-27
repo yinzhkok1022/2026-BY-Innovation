@@ -2,8 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { commitImport, downloadTemplate, validateImport } from '../../api/admin'
-
-const SHEET_LABEL = { tech: '技术成果', booth: '展台', expert: '专家' }
+import AppIcon from '../../components/AppIcon.vue'
 
 const rows = ref([])
 const summary = ref(null)
@@ -69,7 +68,7 @@ function rowClass({ row }) {
 <template>
   <div class="import-page">
     <header class="admin-header">
-      <h1>成果导入 · Excel 全表导入</h1>
+      <h1>成果导入 · Excel 单表导入</h1>
       <div class="admin-header__links">
         <router-link to="/admin/import/ppt" class="admin-header__link">PPT 导入</router-link>
         <router-link to="/admin" class="admin-header__link">← 管理后台</router-link>
@@ -77,8 +76,13 @@ function rowClass({ row }) {
     </header>
 
     <el-card shadow="never" class="import-step">
-      <template #header>① 下载标准模板(单工作簿:技术成果 / 展台 / 专家)</template>
-      <el-button type="primary" @click="onDownloadTemplate">下载模板</el-button>
+      <template #header>① 下载标准模板(单表:技术成果)</template>
+      <div class="import-page__template-row">
+        <el-button type="primary" @click="onDownloadTemplate">下载模板</el-button>
+        <p class="import-page__template-tip">
+          必填列:技术编号、部门、标题、技术领域、技术简介、展台编号;「分部推荐排序」「技术展联系人」两列导入时自动忽略不保存。
+        </p>
+      </div>
     </el-card>
 
     <el-card shadow="never" class="import-step">
@@ -89,7 +93,9 @@ function rowClass({ row }) {
         :show-file-list="false"
         :http-request="doUpload"
       >
-        <div class="import-page__upload-icon">📤</div>
+        <div class="import-page__upload-icon">
+          <AppIcon name="upload" :size="36" />
+        </div>
         <div class="el-upload__text">拖拽文件到此处,或<em>点击选择 .xlsx 文件</em></div>
       </el-upload>
     </el-card>
@@ -117,22 +123,28 @@ function rowClass({ row }) {
 
       <el-table :data="rows" :row-class-name="rowClass" size="small" border>
         <el-table-column prop="row_id" label="行号" width="64" />
-        <el-table-column label="类型" width="90">
-          <template #default="{ row }">{{ SHEET_LABEL[row.sheet] }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column label="状态" width="84">
           <template #default="{ row }">
             <el-tag v-if="row.status === 'ok'" type="success" size="small">通过</el-tag>
             <el-tag v-else-if="row.status === 'warning'" type="warning" size="small">警告</el-tag>
             <el-tag v-else type="danger" size="small">错误</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="编号 / 名称" min-width="180">
+        <el-table-column label="编号 / 标题" min-width="200">
           <template #default="{ row }">
             {{ row.data?.id }} {{ row.data?.name ? '· ' + row.data.name : '' }}
           </template>
         </el-table-column>
-        <el-table-column prop="errors" label="问题说明" min-width="260">
+        <el-table-column label="部门" width="120">
+          <template #default="{ row }">{{ row.data?.department || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="第一贡献人" width="104">
+          <template #default="{ row }">{{ row.data?.contributor || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="展台" width="80">
+          <template #default="{ row }">{{ row.data?.booth_id || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="errors" label="问题说明" min-width="240">
           <template #default="{ row }">
             <span v-if="row.errors.length" class="import-page__errors">{{ row.errors.join(';') }}</span>
             <span v-else>—</span>
@@ -153,8 +165,6 @@ function rowClass({ row }) {
         <template #extra>
           <div class="import-page__result">
             <p>新增技术成果 {{ commitResult.added.techs }} 项</p>
-            <p>新增展台 {{ commitResult.added.booths }} 个</p>
-            <p>新增专家 {{ commitResult.added.experts }} 位</p>
             <p v-if="commitResult.added.departments.length">
               新增部门:{{ commitResult.added.departments.join('、') }}
             </p>
@@ -168,27 +178,39 @@ function rowClass({ row }) {
 
 <style scoped>
 .import-page__upload-icon {
-  font-size: 40px;
-  margin-bottom: 8px;
+  color: var(--primary);
+  margin-bottom: 10px;
+  display: inline-flex;
+  padding: 12px;
+  border-radius: 14px;
+  background: #eff2ff;
 }
 
 .import-page {
-  max-width: 1080px;
+  max-width: 1100px;
   margin: 0 auto;
-  padding: 40px 24px;
-  color: #4a5580;
+  padding: 32px 24px 48px;
+  color: var(--ink-600);
 }
 
 .admin-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px 22px;
+  margin-bottom: 22px;
+  box-shadow: var(--shadow-sm);
 }
 
 .admin-header h1 {
-  color: #1f2a55;
-  font-size: 24px;
+  color: var(--ink-900);
+  font-size: 20px;
+  font-weight: 700;
 }
 
 .admin-header__links {
@@ -197,13 +219,34 @@ function rowClass({ row }) {
 }
 
 .admin-header__link {
-  color: #6d5bd0;
+  color: var(--brand-purple);
   text-decoration: none;
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.admin-header__link:hover {
+  text-decoration: underline;
 }
 
 .import-step {
   margin-bottom: 18px;
+  border-radius: 16px;
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+}
+
+.import-page__template-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.import-page__template-tip {
+  font-size: 13px;
+  color: var(--ink-500);
+  line-height: 1.6;
 }
 
 .import-page__dept-alert {
@@ -234,7 +277,7 @@ function rowClass({ row }) {
 .import-page__result {
   text-align: left;
   font-size: 14px;
-  color: #4a5580;
+  color: var(--ink-600);
   line-height: 1.9;
 }
 

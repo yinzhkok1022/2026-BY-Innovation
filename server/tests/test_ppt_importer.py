@@ -172,3 +172,187 @@ async def test_ppt_commit_flow(client, isolated_lib, admin_headers):
     assert r.json()["added"]["techs"] == 1
     lib = load_library()  # 读隔离目录,证明写回
     assert any(t["id"] == "T021" and t["name"] == "AI视觉质检" for t in lib["techs"])
+
+
+def _make_png(width: int, height: int, color: tuple[int, int, int]) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _build_pptx_with_media(slides_spec) -> bytes:
+    """支持标题、文本、表格与内嵌图片的 PPT 构造器。"""
+    from pptx.util import Inches
+
+    prs = Presentation()
+    for spec in slides_spec:
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        if spec.get("title") is not None:
+            slide.shapes.title.text = spec["title"]
+        body = slide.placeholders[1]
+        for i, text in enumerate(spec.get("texts", [])):
+            if i == 0:
+                body.text_frame.text = text
+            else:
+                body.text_frame.add_paragraph().text = text
+        for table_rows in spec.get("tables", []):
+            rows, cols = len(table_rows), len(table_rows[0])
+            table = slide.shapes.add_table(rows, cols, Inches(1), Inches(2), Inches(6), Inches(1.5)).table
+            for r_idx, row_vals in enumerate(table_rows):
+                for c_idx, val in enumerate(row_vals):
+                    table.cell(r_idx, c_idx).text = val
+        for img_bytes in spec.get("images", []):
+            slide.shapes.add_picture(io.BytesIO(img_bytes), Inches(1), Inches(3), width=Inches(3))
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+async def test_extract_slides_reads_tables_and_filters_images():
+    """表格文字应被提取;有效大图转 JPEG data URL,小图标与跨 3 页重复装饰图被过滤。"""
+    from app.ppt_importer import extract_slides
+
+    big_chart = _make_png(400, 300, (10, 120, 220))
+    tiny_icon = _make_png(48, 48, (200, 200, 200))
+    repeat_decor = _make_png(300, 200, (240, 240, 10))
+
+    content = _build_pptx_with_media([
+        {"title": "智能质检方案", "texts": ["质量控制部"], "images": [repeat_decor, tiny_icon]},
+        {
+            "title": "核心指标",
+            "tables": [[["指标", "提升幅度"], ["漏检率", "下降 85%"]]],
+            "images": [big_chart, repeat_decor],
+        },
+        {"title": "落地案例", "texts": ["产线试点"], "images": [repeat_decor]},
+    ])
+    slides = extract_slides(content)
+    # 表格文字成功进入 texts
+    assert any("漏检率 | 下降 85%" in line for line in slides[1]["texts"])
+    # 第 1/3 页仅含小图标与 3 页重复装饰图,过滤后为 0;第 2 页保留有效大图
+    assert slides[0]["images"] == []
+    assert slides[2]["images"] == []
+    assert len(slides[1]["images"]) == 1
+    assert slides[1]["images"][0]["data_url"].startswith("data:image/jpeg;base64,")
+
+
+async def test_parse_ppt_uses_vision_model_for_images(tmp_path, monkeypatch):
+    """真实模式下含图 PPT 且配置独立视觉模型时,走多模态 complete_json 并强制清空 id/booth_id。"""
+    from app import ppt_importer
+    from app.config import settings
+
+    monkeypatch.setenv("INNOVATION_LLM_CONFIG_FILE", str(tmp_path / "llm.json"))
+    monkeypatch.setattr(settings, "mock_ai", False)
+    monkeypatch.setattr(settings, "llm_base_url", "https://main.example.com/v1")
+    monkeypatch.setattr(settings, "llm_api_key", "sk-main")
+    monkeypatch.setattr(settings, "llm_model", "deepseek-chat")
+    monkeypatch.setattr(settings, "vision_base_url", "https://vision.example.com/v1")
+    monkeypatch.setattr(settings, "vision_api_key", "sk-vision")
+    monkeypatch.setattr(settings, "vision_model", "qwen-vl-max")
+
+    calls = []
+
+    async def fake_complete_json(system, user, mock, **kwargs):
+        calls.append({"system": system, "user": user, "kwargs": kwargs})
+        return {
+            "id": "T999",  # 红线:必须被强制清空
+            "booth_id": "Z99",  # 红线:必须被强制清空
+            "name": "多模态质检平台",
+            "field": "人工智能",
+            "core_tech": "来自架构图的双阶段缺陷检测网络",
+            "cases": "来自图表截图:良率提升 15%",
+        }
+
+    monkeypatch.setattr(ppt_importer, "complete_json", fake_complete_json)
+    content = _build_pptx_with_media([
+        {"title": "多模态质检", "texts": ["质量控制部"], "images": [_make_png(500, 320, (30, 60, 90))]},
+    ])
+    fields, meta = await ppt_importer.parse_ppt_with_meta(content)
+
+    assert meta == {"mode": "vision_llm", "image_count": 1, "vision_configured": True}
+    assert fields["name"] == "多模态质检平台"
+    assert fields["department"] == "质量控制部"  # 规则打底保留
+    assert fields["core_tech"] == "来自架构图的双阶段缺陷检测网络"
+    assert fields["id"] == ""
+    assert fields["booth_id"] == ""
+    assert len(calls) == 1
+    assert calls[0]["kwargs"] == {
+        "base_url": "https://vision.example.com/v1",
+        "api_key": "sk-vision",
+        "model": "qwen-vl-max",
+    }
+    user_blocks = calls[0]["user"]
+    assert isinstance(user_blocks, list)
+    assert any(b.get("type") == "image_url" for b in user_blocks)
+
+
+async def test_parse_ppt_vision_failure_falls_back_to_text_llm(tmp_path, monkeypatch):
+    """视觉模型异常时自动回落主文本 LLM,不阻断 PPT 导入。"""
+    from app import ppt_importer
+    from app.config import settings
+    from app.llm import LLMError
+
+    monkeypatch.setenv("INNOVATION_LLM_CONFIG_FILE", str(tmp_path / "llm.json"))
+    monkeypatch.setattr(settings, "mock_ai", False)
+    monkeypatch.setattr(settings, "llm_base_url", "https://main.example.com/v1")
+    monkeypatch.setattr(settings, "llm_api_key", "sk-main")
+    monkeypatch.setattr(settings, "llm_model", "deepseek-chat")
+    monkeypatch.setattr(settings, "vision_base_url", "")
+    monkeypatch.setattr(settings, "vision_api_key", "")
+    monkeypatch.setattr(settings, "vision_model", "qwen-vl-max")
+
+    seen_models = []
+
+    async def fake_complete_json(system, user, mock, **kwargs):
+        seen_models.append(kwargs.get("model"))
+        if kwargs.get("model") == "qwen-vl-max":
+            raise LLMError("视觉网关超时")
+        return {"summary": "来自纯文本主模型的摘要"}
+
+    monkeypatch.setattr(ppt_importer, "complete_json", fake_complete_json)
+    content = _build_pptx_with_media([
+        {"title": "储能系统", "texts": ["能源技术部"], "images": [_make_png(400, 300, (12, 34, 56))]},
+    ])
+    fields, meta = await ppt_importer.parse_ppt_with_meta(content)
+
+    assert seen_models == ["qwen-vl-max", None]
+    assert meta["mode"] == "text_llm"
+    assert meta["image_count"] == 1
+    assert fields["summary"] == "来自纯文本主模型的摘要"
+
+
+async def test_complete_json_multimodal_retries_without_json_mode(monkeypatch):
+    """部分视觉模型对多模态+response_format=json_object 报 400 时,自动退回普通模式解析 JSON。"""
+    import httpx
+    from app import llm
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "mock_ai", False)
+    req = httpx.Request("POST", "https://vision.example.com/v1/chat/completions")
+    payloads = []
+
+    class FakeClient:
+        async def post(self, url, **kwargs):
+            payload = kwargs["json"]
+            payloads.append(payload)
+            if "response_format" in payload:
+                return httpx.Response(400, request=req, json={"error": {"message": "response_format unsupported"}})
+            return httpx.Response(200, request=req, json={
+                "choices": [{"message": {"content": '```json\n{"name": "视觉抽取结果"}\n```'}}],
+            })
+
+    monkeypatch.setattr(llm, "_get_client", lambda: FakeClient())
+    out = await llm.complete_json(
+        "sys",
+        [{"type": "text", "text": "hello"}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}],
+        {},
+        base_url="https://vision.example.com/v1",
+        api_key="sk-v",
+        model="qwen-vl-max",
+    )
+    assert out == {"name": "视觉抽取结果"}
+    assert len(payloads) == 2
+    assert payloads[0].get("response_format") == {"type": "json_object"}
+    assert "response_format" not in payloads[1]
+

@@ -38,12 +38,18 @@ _ID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]\d{2,3}(?![0-9A-Za-z])")
 def _mock_reply(tech) -> str:
     if not tech:
         return _GENERIC_MOCK_REPLY
-    scenarios = tech["scenarios"].rstrip("。")
-    return (
-        f"(演示模式)关于「{tech['name']}」:{tech['summary']}"
-        f"适用场景:{scenarios}。"
-        "接入真实大模型后,我可以基于已审核资料继续回答。"
-    )
+    details = [f"(演示模式)关于「{tech['name']}」:{tech['summary']}"]
+    scenarios = (tech.get("scenarios") or "").rstrip("。")
+    problems = (tech.get("problems") or "").rstrip("。")
+    cooperation = (tech.get("cooperation_mode") or "").rstrip("。")
+    if scenarios:
+        details.append(f"适用场景:{scenarios}。")
+    elif problems:
+        details.append(f"可解决业务问题:{problems}。")
+    if cooperation:
+        details.append(f"合作方式:{cooperation}。")
+    details.append("接入真实大模型后,我可以基于已审核资料继续回答。")
+    return "".join(details)
 
 
 def _sanitize_reply(reply: str, lib: dict) -> str:
@@ -62,7 +68,8 @@ def _sanitize_reply(reply: str, lib: dict) -> str:
 def _system_prompt(tech, experts) -> str:
     parts = [_FACT_BOUNDARY]
     if tech:
-        parts.append("当前话题的技术资料:\n" + json.dumps(tech, ensure_ascii=False))
+        compact_tech = {k: v for k, v in tech.items() if v != ""}
+        parts.append("当前话题的技术资料:\n" + json.dumps(compact_tech, ensure_ascii=False))
         if experts:
             parts.append("该展台可交流的专家:\n" + json.dumps(experts, ensure_ascii=False))
     return "\n\n".join(parts)

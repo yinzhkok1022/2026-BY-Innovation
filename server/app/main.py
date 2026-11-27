@@ -94,7 +94,7 @@ async def access_log(request: Request, call_next):
 
 @app.post("/api/recommend", response_model=RecommendResponse)
 async def api_recommend(body: RecommendRequest):
-    return await recommend(body.query, load_library())
+    return await recommend(body.query, load_library(), tags=body.tags)
 
 
 @app.get("/api/health")

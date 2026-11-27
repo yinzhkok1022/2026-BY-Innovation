@@ -1,25 +1,20 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import SideNav from './components/SideNav.vue'
 
 const route = useRoute()
-// 管理后台与登录页都是独立布局,不带前台侧边栏
+// 管理后台与登录页保持独立的浅色 PC 工作台布局,不套用电子屏深色壳
 const isStandalone = computed(
   () => route.path.startsWith('/admin') || route.path === '/login',
 )
 </script>
 
 <template>
-  <!-- 管理端为浅色工作台底:避免深色 body 上出现低对比度的深色文字 -->
   <div v-if="isStandalone" class="standalone-shell">
     <router-view />
   </div>
-  <div v-else class="app-shell">
-    <SideNav />
-    <main class="page">
-      <router-view />
-    </main>
+  <div v-else class="kiosk-shell">
+    <router-view />
   </div>
 </template>
 
@@ -27,5 +22,6 @@ const isStandalone = computed(
 .standalone-shell {
   min-height: 100vh;
   background: linear-gradient(180deg, #f5f7ff 0%, #e9edff 100%);
+  color: var(--ink-900);
 }
 </style>

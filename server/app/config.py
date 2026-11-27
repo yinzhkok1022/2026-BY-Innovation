@@ -10,6 +10,11 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""
 
+    # PPT 导入专用视觉模型(可选;base_url/api_key 留空时自动复用主 LLM 配置)
+    vision_base_url: str = ""
+    vision_api_key: str = ""
+    vision_model: str = ""
+
     # 管理后台单账号(server/.env 可覆盖)
     admin_username: str = "admin"
     admin_password: str = "admin123"

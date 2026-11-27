@@ -64,3 +64,34 @@ async def test_chat_rejects_malformed_tech_id(client):
     r = await client.post("/api/chat", json={
         "messages": [{"role": "user", "content": "q"}], "tech_id": "X99"})
     assert r.status_code == 422
+
+
+async def test_chat_handles_excel_imported_tech_fields():
+    """新 Excel 导入技术(无 scenarios,含新字段)在演示与真实提示词下均可正常对话。"""
+    from app.chat import _mock_reply, _system_prompt
+
+    tech = {
+        "id": "T099",
+        "name": "新型激光焊接方案",
+        "department": "工艺研究院",
+        "contributor": "林工",
+        "field": "智能制造",
+        "summary": "高精度焊缝在线监测。",
+        "problems": "人工复检耗时长",
+        "promotion": "已复制到3条产线",
+        "recommend_reason": "复用成本低",
+        "tech_demands": "红外传感",
+        "cooperation_mode": "跨部门联合试点",
+        "scenarios": "",
+        "booth_id": "A12",
+    }
+    mock_text = _mock_reply(tech)
+    assert "适用场景:。" not in mock_text
+    assert "人工复检耗时长" in mock_text
+    assert "跨部门联合试点" in mock_text
+
+    prompt = _system_prompt(tech, [])
+    assert "已复制到3条产线" in prompt
+    assert "林工" in prompt
+    assert '"scenarios"' not in prompt
+

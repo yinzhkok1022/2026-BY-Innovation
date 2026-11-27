@@ -1,209 +1,767 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { fetchBooths, fetchHotTags, fetchTechs, recommend } from '../api'
-import TechCard from '../components/TechCard.vue'
+import { fetchBooths, fetchHotTags, fetchQuickPrompts, fetchTechs, recommend } from '../api'
+import AppIcon from '../components/AppIcon.vue'
 import ChatPanel from '../components/ChatPanel.vue'
-import BoothMiniMap from '../components/BoothMiniMap.vue'
+import DemandInputPanel from '../components/DemandInputPanel.vue'
+import KioskHeader from '../components/KioskHeader.vue'
+import MatchResultCard from '../components/MatchResultCard.vue'
+import QuickExploreDrawer from '../components/QuickExploreDrawer.vue'
+import TechDetailDrawer from '../components/TechDetailDrawer.vue'
+import { useVirtualKeyboard } from '../composables/useVirtualKeyboard'
 import { useChat } from '../stores/chat'
+import { buildMatchPayload, buildTagBuckets, canSubmitMatch } from '../utils/matchQuery'
 
-const router = useRouter()
 const chat = useChat()
+const { isKeyboardOpen } = useVirtualKeyboard()
 
 const query = ref('')
-const searching = ref(false)
+const selectedTags = ref([])
+const matching = ref(false)
+const matchPhase = ref(1) // 1: 需求分析, 2: 智能匹配, 3: 推荐结果
 const searched = ref(false)
 const cards = ref([])
 const message = ref('')
+
 const allTechs = ref([])
 const hotTags = ref([])
+const quickPrompts = ref([])
 const booths = ref([])
-const railError = ref(false)
+const loadError = ref(false)
 
-// 搜索请求序号:连点热门标签/连续搜索时,旧响应不得覆盖新结果
+// 抽屉与次级弹层状态(单页大屏闭环,主屏输入与结果不丢失)
+const activeDetailTechId = ref('')
+const exploreOpen = ref(false)
+const exploreTab = ref('all')
+const exploreBoothId = ref('')
+
 let searchSeq = 0
-// 骨架卡最短展示时间的定时器,卸载时清理
 let skeletonTimer = null
+let phaseTimer = null
 
-async function loadRail() {
-  railError.value = false
+async function loadLibraryData() {
+  loadError.value = false
   try {
-    const [techs, tags, boothList] = await Promise.all([fetchTechs(), fetchHotTags(), fetchBooths()])
+    const [techs, tags, prompts, boothList] = await Promise.all([
+      fetchTechs(),
+      fetchHotTags(),
+      fetchQuickPrompts(),
+      fetchBooths(),
+    ])
     allTechs.value = techs
     hotTags.value = tags
+    quickPrompts.value = prompts
     booths.value = boothList
   } catch {
-    railError.value = true
+    loadError.value = true
   }
 }
 
-onMounted(loadRail)
+onMounted(loadLibraryData)
+
 onUnmounted(() => {
   if (skeletonTimer) clearTimeout(skeletonTimer)
+  if (phaseTimer) clearTimeout(phaseTimer)
 })
 
 const boothNameById = computed(() =>
   Object.fromEntries(booths.value.map((b) => [b.id, b.name])),
 )
 
-// 浏览态(未搜索):展示全部技术,不显示序号与推荐理由
-const browseCards = computed(() =>
-  allTechs.value.map((tech) => ({
+const tagBuckets = computed(() => buildTagBuckets(hotTags.value, allTechs.value, 7))
+
+// 初始待机态精选 3 项代表成果(T001-T003),确保展厅开屏饱满不留白
+const featuredCards = computed(() =>
+  allTechs.value.slice(0, 3).map((tech, index) => ({
+    rank: index + 1,
     tech_id: tech.id,
     name: tech.name,
+    field: tech.field,
     tags: tech.tags,
     summary: tech.summary,
     booth_id: tech.booth_id,
     booth_name: boothNameById.value[tech.booth_id] || '',
     department: tech.department,
+    reason: '',
+    match_score: 0,
   })),
 )
 
-const displayCards = computed(() => (searched.value ? cards.value : browseCards.value))
-const panelTitle = computed(() => (searched.value ? '为你推荐以下技术' : '全部技术成果'))
+const displayCards = computed(() => (searched.value ? cards.value : featuredCards.value))
 
-// 迷你地图图钉标记首个推荐结果所在展台
-const highlightBoothId = computed(() =>
-  searched.value && cards.value.length ? cards.value[0].booth_id : '',
+const hasActiveState = computed(
+  () => searched.value || query.value.trim().length > 0 || selectedTags.value.length > 0,
 )
 
-async function onSearch() {
-  const q = query.value.trim()
-  if (!q || searching.value) return
+const activeStep = computed(() => {
+  if (matching.value) return matchPhase.value
+  if (searched.value) return 3
+  return 1
+})
+
+function toggleTag(tag) {
+  const idx = selectedTags.value.indexOf(tag)
+  if (idx >= 0) selectedTags.value.splice(idx, 1)
+  else if (selectedTags.value.length < 10) selectedTags.value.push(tag)
+}
+
+function clearTags() {
+  selectedTags.value = []
+}
+
+function clearQuery() {
+  query.value = ''
+}
+
+async function runMatch() {
+  if (matching.value || !canSubmitMatch(query.value, selectedTags.value)) return
+  const payload = buildMatchPayload(query.value, selectedTags.value)
   const seq = ++searchSeq
-  searching.value = true
+  matching.value = true
+  matchPhase.value = 1
+  if (phaseTimer) clearTimeout(phaseTimer)
+  phaseTimer = setTimeout(() => {
+    if (seq === searchSeq && matching.value) matchPhase.value = 2
+  }, 240)
+
   try {
-    // 骨架卡至少展示 600ms 再淡入结果
     const [result] = await Promise.all([
-      recommend(q),
+      recommend(payload.query, payload.tags),
       new Promise((resolve) => {
-        skeletonTimer = setTimeout(resolve, 600)
+        skeletonTimer = setTimeout(resolve, 560)
       }),
     ])
-    if (seq !== searchSeq) return // 已有更新的搜索,丢弃本次旧响应
-    cards.value = result.cards
+    if (seq !== searchSeq) return
+    cards.value = result.cards || []
     message.value = result.message || ''
     searched.value = true
+    matchPhase.value = 3
   } catch (err) {
     if (seq !== searchSeq) return
-    message.value = err.message || '推荐服务暂时不可用,请稍后重试'
-    searched.value = true
     cards.value = []
+    message.value = err.message || '推荐服务暂时不可用，请稍后重试'
+    searched.value = true
+    matchPhase.value = 3
   } finally {
-    if (seq === searchSeq) searching.value = false
+    if (seq === searchSeq) matching.value = false
   }
 }
 
-function useTag(tag) {
-  query.value = tag
-  onSearch()
+function onQuickPrompt(text) {
+  query.value = text
+  runMatch()
 }
 
-function goDetail(techId) {
-  router.push('/tech/' + encodeURIComponent(techId))
+function pickTagAndMatch(tag) {
+  if (!selectedTags.value.includes(tag)) {
+    selectedTags.value = [tag]
+  }
+  query.value = ''
+  runMatch()
+}
+
+function resetKiosk() {
+  searchSeq += 1
+  if (skeletonTimer) clearTimeout(skeletonTimer)
+  if (phaseTimer) clearTimeout(phaseTimer)
+  query.value = ''
+  selectedTags.value = []
+  searched.value = false
+  matching.value = false
+  matchPhase.value = 1
+  cards.value = []
+  message.value = ''
+  activeDetailTechId.value = ''
+  exploreOpen.value = false
+}
+
+function openDetail(techId) {
+  activeDetailTechId.value = techId
+}
+
+function openExplore(tab = 'all', boothId = '') {
+  exploreTab.value = tab
+  exploreBoothId.value =
+    boothId || (searched.value && cards.value.length ? cards.value[0].booth_id : '')
+  exploreOpen.value = true
+}
+
+function openMapForBooth(boothId) {
+  activeDetailTechId.value = ''
+  openExplore('map', boothId)
+}
+
+function openTechFromExplore(techId) {
+  exploreOpen.value = false
+  activeDetailTechId.value = techId
 }
 </script>
 
 <template>
-  <div class="home">
-    <div class="home__hero-bg" aria-hidden="true"></div>
+  <div :class="['kiosk-home', { 'kiosk-home--keyboard': isKeyboardOpen }]">
+    <KioskHeader
+      :show-reset="hasActiveState"
+      :compact="isKeyboardOpen"
+      @open-explore="openExplore"
+      @reset="resetKiosk"
+    />
 
-    <div class="home__content">
-      <div class="home__main">
-        <section class="hero">
-          <img class="hero__chip" src="../assets/img/hero-chip.png" alt="" aria-hidden="true" />
-          <div class="hero__text">
-            <h1>跨部门创新技术展</h1>
-            <h2>AI 智能推荐助手</h2>
-            <p>告诉我你感兴趣的技术,<br />为你推荐最合适的展台和技术!</p>
+    <main class="kiosk-stage">
+      <!-- 左栏：需求输入工作区 -->
+      <div class="kiosk-stage__left">
+        <DemandInputPanel
+          :query="query"
+          :selected-tags="selectedTags"
+          :primary-tags="tagBuckets.primary"
+          :extra-tags="tagBuckets.extra"
+          :quick-prompts="quickPrompts"
+          :matching="matching"
+          :keyboard-open="isKeyboardOpen"
+          @update:query="query = $event"
+          @toggle-tag="toggleTag"
+          @clear-tags="clearTags"
+          @clear-query="clearQuery"
+          @quick-prompt="onQuickPrompt"
+          @submit="runMatch"
+        />
+      </div>
+
+      <!-- 右栏：智能匹配与推荐结果展示区 -->
+      <section class="kiosk-stage__right kiosk-glass" aria-label="智能推荐结果区">
+        <!-- 顶部三步流程条 -->
+        <ol class="stepper" aria-label="智能匹配流程">
+          <li :class="['stepper__item', { 'stepper__item--done': activeStep >= 1, 'stepper__item--active': activeStep === 1 }]">
+            <span class="stepper__dot"><AppIcon name="check" :size="13" /></span>
+            <span>需求分析</span>
+          </li>
+          <li :class="['stepper__line', { 'stepper__line--lit': activeStep >= 2 }]" aria-hidden="true" />
+          <li :class="['stepper__item', { 'stepper__item--done': activeStep >= 2, 'stepper__item--active': activeStep === 2 }]">
+            <span class="stepper__dot"><AppIcon name="check" :size="13" /></span>
+            <span>智能匹配</span>
+          </li>
+          <li :class="['stepper__line', { 'stepper__line--lit': activeStep >= 3 }]" aria-hidden="true" />
+          <li :class="['stepper__item', { 'stepper__item--done': activeStep >= 3, 'stepper__item--active': activeStep === 3 }]">
+            <span class="stepper__dot"><AppIcon name="check" :size="13" /></span>
+            <span>推荐结果</span>
+          </li>
+        </ol>
+
+        <!-- 结果主标题区 -->
+        <header class="results-head">
+          <div :class="['results-head__check', { 'results-head__check--spin': matching }]" aria-hidden="true">
+            <AppIcon :name="matching ? 'spark' : 'check'" :size="24" />
           </div>
-        </section>
+          <div class="results-head__text">
+            <h2 v-if="matching">正在分析需求并智能匹配成果库…</h2>
+            <h2 v-else-if="searched && cards.length > 0">
+              为你找到 <span class="results-head__num">{{ cards.length }}</span> 个最佳合作推荐
+            </h2>
+            <h2 v-else-if="searched && cards.length === 0">暂未找到完全匹配的技术成果</h2>
+            <h2 v-else>
+              精选 <span class="results-head__num">{{ featuredCards.length }}</span> 个热门创新成果
+            </h2>
 
-        <form class="search-bar" @submit.prevent="onSearch">
-          <span class="search-bar__spark" aria-hidden="true">✦</span>
-          <input
-            v-model="query"
-            class="search-bar__input"
-            type="text"
-            placeholder="告诉我你感兴趣的技术,例如:机器人自动化"
-          />
-          <button type="submit" class="search-bar__btn">智能推荐 →</button>
-        </form>
+            <p v-if="matching">融合关键词粗排与大模型语义理解，为您锁定最契合的技术与展台</p>
+            <p v-else-if="searched && message && cards.length > 0" class="results-head__notice">
+              {{ message }}
+            </p>
+            <p v-else-if="searched && cards.length > 0">
+              基于技术能力、业务场景与多维需求标签的智能匹配
+            </p>
+            <p v-else-if="searched && cards.length === 0">
+              {{ message || '可以换个说法描述，或点选下方热门标签直接探索' }}
+            </p>
+            <p v-else>在左侧手写描述需求、点击快捷提问词或勾选标签，AI 即刻为您精准撮合</p>
+          </div>
+        </header>
 
-        <section class="results-panel">
-          <header class="results-panel__header">
-            <span class="results-panel__spark" aria-hidden="true">✦</span>
-            <h3>{{ panelTitle }}</h3>
-          </header>
-
-          <div v-if="searching" class="skeleton-list">
-            <div v-for="i in 3" :key="i" class="skeleton-card">
-              <div class="skeleton-card__media" />
-              <div class="skeleton-card__lines">
-                <div class="skeleton-line skeleton-line--title" />
-                <div class="skeleton-line" />
-                <div class="skeleton-line skeleton-line--short" />
+        <!-- 核心推荐卡片区(1080p 一屏承载 3 张卡免滚动) -->
+        <div class="results-body">
+          <div v-if="matching" class="kiosk-skeletons" aria-label="正在加载推荐结果">
+            <div v-for="i in 3" :key="i" class="kiosk-skeleton">
+              <div class="kiosk-skeleton__icon" />
+              <div class="kiosk-skeleton__lines">
+                <div class="kiosk-skeleton__line kiosk-skeleton__line--lg" />
+                <div class="kiosk-skeleton__line" />
+                <div class="kiosk-skeleton__line kiosk-skeleton__line--sm" />
               </div>
+              <div class="kiosk-skeleton__ring" />
             </div>
           </div>
 
-          <div v-else-if="railError" class="empty-state">
-            <p>技术列表加载失败,请稍后重试</p>
-            <button class="tag-pill tag-pill--action" @click="loadRail">重新加载</button>
+          <div v-else-if="loadError" class="results-empty">
+            <p>成果库加载失败，请检查网络连接后重试</p>
+            <button type="button" class="results-empty__btn" @click="loadLibraryData">重新加载</button>
           </div>
 
-          <div v-else-if="searched && cards.length === 0" class="empty-state">
-            <p>{{ message }}</p>
-            <div class="empty-state__tags">
+          <div v-else-if="searched && cards.length === 0" class="results-empty">
+            <p>试试以下高频方向，一键发现对应展台与专家：</p>
+            <div class="results-empty__tags">
               <button
-                v-for="t in hotTags.slice(0, 6)"
-                :key="t.tag"
-                class="tag-pill tag-pill--action"
-                @click="useTag(t.tag)"
-              >{{ t.tag }}</button>
+                v-for="tag in tagBuckets.primary.slice(0, 6)"
+                :key="tag"
+                type="button"
+                class="results-empty__tag"
+                @click="pickTagAndMatch(tag)"
+              >
+                {{ tag }}
+              </button>
             </div>
           </div>
 
-          <div v-else class="card-list">
-            <TechCard
+          <div v-else class="match-cards-stack">
+            <MatchResultCard
               v-for="card in displayCards"
               :key="card.tech_id"
               :card="card"
-              @detail="goDetail"
-              @favorite="() => {}"
+              :is-best="searched && card.rank === 1"
+              :is-matched="searched"
+              @detail="openDetail"
             />
           </div>
-        </section>
-      </div>
+        </div>
 
-      <aside class="home__rail">
-        <section class="rail-card">
-          <h4 class="rail-card__title">📍 展台快速导航</h4>
-          <BoothMiniMap :booths="booths" :highlight-id="highlightBoothId" />
-          <router-link class="rail-card__link" to="/map">点击查看展台地图 →</router-link>
-        </section>
+        <!-- 底部快捷扩展药丸栏(对应参考图底部操作条) -->
+        <footer class="results-dock">
+          <span class="results-dock__lead">
+            <AppIcon name="spark" :size="15" class="results-dock__lead-icon" />
+            <span>还可以：</span>
+          </span>
+          <button
+            type="button"
+            class="results-dock__action"
+            data-testid="dock-all-btn"
+            @click="openExplore('all')"
+          >
+            <span>浏览全部技术成果</span>
+            <AppIcon name="chevron-right" :size="15" />
+          </button>
+          <span class="results-dock__sep" aria-hidden="true">|</span>
+          <button
+            type="button"
+            class="results-dock__action"
+            data-testid="dock-map-btn"
+            @click="openExplore('map')"
+          >
+            <span>展馆展台导航</span>
+            <AppIcon name="chevron-right" :size="15" />
+          </button>
+          <span class="results-dock__sep" aria-hidden="true">|</span>
+          <button
+            type="button"
+            class="results-dock__action"
+            data-testid="dock-chat-btn"
+            @click="chat.openPanel()"
+          >
+            <span>向 AI 导览追问</span>
+            <AppIcon name="chevron-right" :size="15" />
+          </button>
+        </footer>
+      </section>
+    </main>
 
-        <section class="rail-card">
-          <h4 class="rail-card__title">🔥 热门技术标签</h4>
-          <div class="hot-tags">
-            <button
-              v-for="t in hotTags"
-              :key="t.tag"
-              class="tag-pill tag-pill--action"
-              @click="useTag(t.tag)"
-            >{{ t.tag }}</button>
-          </div>
-        </section>
+    <!-- 详情抽屉(点击卡片打开,不跳离主屏) -->
+    <TechDetailDrawer
+      :tech-id="activeDetailTechId"
+      @close="activeDetailTechId = ''"
+      @open-map="openMapForBooth"
+    />
 
-        <section class="rail-card rail-card--chat">
-          <img class="rail-card__mascot" src="../assets/img/mascot.png" alt="" aria-hidden="true" />
-          <h4 class="rail-card__title">💬 还有其他问题?</h4>
-          <p class="rail-card__chat-tip">欢迎随时向我提问~</p>
-          <button class="rail-card__chat-btn" @click="chat.openPanel()">与我对话</button>
-        </section>
-      </aside>
-    </div>
+    <!-- 展馆速览抽屉(弱化的全部技术 + 展台平面图按需打开) -->
+    <QuickExploreDrawer
+      :open="exploreOpen"
+      :initial-tab="exploreTab"
+      :initial-booth-id="exploreBoothId"
+      :techs="allTechs"
+      :booths="booths"
+      @close="exploreOpen = false"
+      @select-tech="openTechFromExplore"
+    />
 
+    <!-- 深色 AI 导览对话浮窗 -->
     <ChatPanel />
   </div>
 </template>
+
+<style scoped>
+.kiosk-home {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+}
+
+.kiosk-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(380px, 40%) minmax(0, 60%);
+  gap: clamp(16px, 1.8vw, 28px);
+  padding: 6px clamp(18px, 2.4vw, 38px) clamp(14px, 2vh, 26px);
+  max-width: 1920px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.kiosk-stage__left,
+.kiosk-stage__right {
+  min-height: 0;
+}
+
+.kiosk-stage__right {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(14px, 1.8vh, 22px) clamp(18px, 1.8vw, 28px) clamp(12px, 1.5vh, 18px);
+  gap: clamp(10px, 1.3vh, 16px);
+  overflow: hidden;
+}
+
+/* 三步流程进度条 */
+.stepper {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.stepper__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: rgba(148, 179, 228, 0.56);
+  transition: color 0.25s;
+}
+
+.stepper__dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(148, 179, 228, 0.35);
+  background: rgba(15, 34, 78, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(148, 179, 228, 0.5);
+  transition: all 0.25s;
+}
+
+.stepper__item--done {
+  color: #cfe6ff;
+}
+
+.stepper__item--done .stepper__dot {
+  border-color: var(--kiosk-sky);
+  background: rgba(56, 189, 248, 0.24);
+  color: var(--kiosk-cyan);
+}
+
+.stepper__item--active {
+  color: #ffffff;
+}
+
+.stepper__item--active .stepper__dot {
+  border-color: #a5f3fc;
+  background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);
+  color: #ffffff;
+  box-shadow: 0 0 16px rgba(34, 211, 238, 0.72);
+}
+
+.stepper__line {
+  width: clamp(44px, 5vw, 96px);
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(96, 165, 250, 0.22);
+  transition: background 0.3s, box-shadow 0.3s;
+}
+
+.stepper__line--lit {
+  background: linear-gradient(90deg, #38bdf8 0%, #22d3ee 100%);
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.55);
+}
+
+/* 结果主标题区 */
+.results-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-shrink: 0;
+  padding: 2px 0;
+}
+
+.results-head__check {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #67e8f9;
+  background: radial-gradient(circle, rgba(34, 211, 238, 0.26) 0%, rgba(14, 165, 233, 0.08) 72%);
+  border: 2px solid rgba(34, 211, 238, 0.65);
+  box-shadow: 0 0 24px rgba(34, 211, 238, 0.4);
+  flex-shrink: 0;
+}
+
+.results-head__check--spin {
+  animation: pulseGlow 1.3s ease-in-out infinite;
+}
+
+@keyframes pulseGlow {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 18px rgba(34, 211, 238, 0.38); }
+  50% { transform: scale(1.07); box-shadow: 0 0 32px rgba(56, 189, 248, 0.78); }
+}
+
+.results-head__text h2 {
+  font-size: clamp(20px, 1.65vw, 27px);
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: 0.8px;
+  line-height: 1.25;
+}
+
+.results-head__num {
+  color: var(--kiosk-gold);
+  font-size: 1.2em;
+  margin: 0 2px;
+  text-shadow: 0 0 16px rgba(251, 191, 36, 0.45);
+}
+
+.results-head__text p {
+  margin-top: 3px;
+  font-size: 13.5px;
+  color: var(--kiosk-text-3);
+}
+
+.results-head__notice {
+  color: var(--kiosk-gold) !important;
+}
+
+/* 推荐卡片容器:3 张卡片在一屏内等比舒展 */
+.results-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.match-cards-stack {
+  display: grid;
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.35vh, 16px);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* 深色科技骨架屏 */
+.kiosk-skeletons {
+  display: grid;
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.35vh, 16px);
+  height: 100%;
+}
+
+.kiosk-skeleton {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 18px 22px;
+  border-radius: 20px;
+  background: rgba(13, 30, 68, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+.kiosk-skeleton__icon {
+  width: 66px;
+  height: 66px;
+  border-radius: 18px;
+  flex-shrink: 0;
+  background: linear-gradient(90deg, rgba(30, 58, 128, 0.5) 25%, rgba(56, 189, 248, 0.26) 50%, rgba(30, 58, 128, 0.5) 75%);
+  background-size: 200% 100%;
+  animation: kioskShimmer 1.2s infinite;
+}
+
+.kiosk-skeleton__lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kiosk-skeleton__line {
+  height: 14px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(30, 58, 128, 0.5) 25%, rgba(56, 189, 248, 0.26) 50%, rgba(30, 58, 128, 0.5) 75%);
+  background-size: 200% 100%;
+  animation: kioskShimmer 1.2s infinite;
+}
+
+.kiosk-skeleton__line--lg {
+  width: 48%;
+  height: 20px;
+}
+
+.kiosk-skeleton__line--sm {
+  width: 68%;
+}
+
+.kiosk-skeleton__ring {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: linear-gradient(90deg, rgba(30, 58, 128, 0.5) 25%, rgba(56, 189, 248, 0.26) 50%, rgba(30, 58, 128, 0.5) 75%);
+  background-size: 200% 100%;
+  animation: kioskShimmer 1.2s infinite;
+}
+
+@keyframes kioskShimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+.results-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 36px 24px;
+  text-align: center;
+  color: var(--kiosk-text-2);
+  font-size: 16px;
+}
+
+.results-empty__btn {
+  min-height: 48px;
+  padding: 0 28px;
+  border: none;
+  border-radius: 999px;
+  background: var(--kiosk-grad-cta);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.results-empty__tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.results-empty__tag {
+  min-height: 46px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(56, 189, 248, 0.42);
+  background: rgba(18, 42, 94, 0.78);
+  color: #eaf4ff;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.results-empty__tag:hover {
+  border-color: var(--kiosk-cyan);
+  background: var(--kiosk-grad-cta);
+}
+
+/* 底部扩展操作药丸条 */
+.results-dock {
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 22px;
+  min-height: 48px;
+  border-radius: 999px;
+  background: rgba(11, 26, 62, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.45);
+}
+
+.results-dock__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--kiosk-text-3);
+}
+
+.results-dock__lead-icon {
+  color: var(--kiosk-sky);
+}
+
+.results-dock__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #e6f3ff;
+  font-size: 14.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.18s, background 0.18s;
+}
+
+.results-dock__action:hover {
+  color: var(--kiosk-cyan);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.results-dock__sep {
+  color: rgba(96, 165, 250, 0.35);
+}
+
+/* 软键盘/手写板弹起防遮挡：自动聚焦左栏输入区,允许小视口滚动不裁切按钮 */
+.kiosk-home--keyboard {
+  height: auto;
+  max-height: none;
+  min-height: 100dvh;
+  overflow-y: auto;
+}
+
+.kiosk-home--keyboard .kiosk-stage {
+  padding-bottom: 12px;
+}
+
+/* 非 16:9 窄屏或低高度窗口优雅降级,开发测试与多终端均不截断 */
+@media (max-width: 1120px), (max-height: 700px) {
+  .kiosk-home {
+    height: auto;
+    max-height: none;
+    min-height: 100dvh;
+    overflow-y: auto;
+  }
+
+  .kiosk-stage {
+    grid-template-columns: 1fr;
+  }
+
+  .match-cards-stack {
+    grid-template-rows: none;
+    display: flex;
+    flex-direction: column;
+  }
+}
+</style>
