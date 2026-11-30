@@ -42,7 +42,9 @@ test('输入需求一键匹配返回带百分比圆环与最佳推荐角标的�
   await expect(cards.first().getByRole('heading')).toHaveText('自适应协作机器人系统')
   await expect(cards.first().locator('.match-card__reason')).toContainText('与「机器人自动化」')
 
-  // 3 张卡均展示 60%-98% 百分比圆环且降序排列
+  // 3 张卡均展示 60%-98% 百分比圆环且降序排列,并明确标识关键词粗排模式(MOCK)
+  await expect(page.getByTestId('match-mode-badge')).toContainText('关键词粗排')
+  await expect(cards.first().getByTestId('card-match-source')).toContainText('关键词粗排')
   const scoreTexts = await page.getByTestId('match-score').allTextContents()
   expect(scoreTexts).toHaveLength(3)
   const scores = scoreTexts.map((t) => Number.parseInt(t.replace('%', ''), 10))
@@ -118,4 +120,56 @@ test('展馆速览抽屉支持浏览全部技术与切换展台平面图', async
   await expect(explore.locator('.kiosk-map-booth')).toHaveCount(10)
   await explore.locator('.kiosk-map-booth').filter({ hasText: 'C10' }).click()
   await expect(explore.locator('.explore-booth-detail h3')).toHaveText('清洁能源展台')
+})
+
+test('界面明确区分 LLM 大模型精选与关键词粗排降级结果', async ({ page }) => {
+  await page.route('**/api/recommend', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        query: '产线瑕疵排查',
+        message: null,
+        match_mode: 'llm',
+        cards: [
+          {
+            rank: 1,
+            tech_id: 'T002',
+            name: 'AI视觉质检解决方案',
+            tags: ['人工智能', '机器视觉'],
+            summary: '表面缺陷自动检测',
+            reason: '语义识别到产线瑕疵排查诉求',
+            match_score: 94,
+            booth_id: 'B03',
+            booth_name: '质量检测展台',
+            department: '质量控制部',
+            media_count: 0,
+            match_source: 'llm_semantic',
+          },
+          {
+            rank: 2,
+            tech_id: 'T001',
+            name: '自适应协作机器人系统',
+            tags: ['人工智能', '机器人'],
+            summary: '柔性装配机器人',
+            reason: '产线自动化相关',
+            match_score: 82,
+            booth_id: 'A12',
+            booth_name: '智能制造展台',
+            department: '智能制造部',
+            media_count: 0,
+            match_source: 'llm',
+          },
+        ],
+      }),
+    })
+  })
+
+  await page.getByRole('textbox', { name: '描述你的技术需求' }).fill('产线瑕疵排查')
+  await page.getByTestId('match-submit-btn').click()
+
+  await expect(page.getByTestId('match-mode-badge')).toContainText('AI 大模型精选')
+  const sources = page.getByTestId('card-match-source')
+  await expect(sources.nth(0)).toContainText('LLM 语义发现')
+  await expect(sources.nth(1)).toContainText('LLM 精选')
 })

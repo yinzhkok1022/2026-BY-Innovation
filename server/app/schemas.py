@@ -1,9 +1,12 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 # 理由文案长度上限:后端切片 + Pydantic 响应校验双保险,前端再做展示兜底
 REASON_MAX_LEN = 160
+
+MatchMode = Literal["llm", "coarse", "coarse_fallback", "none"]
+CardMatchSource = Literal["llm", "llm_semantic", "coarse", "coarse_fallback"]
 
 TagItem = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
 
@@ -40,9 +43,11 @@ class RecommendCard(BaseModel):
     booth_name: str
     department: str
     media_count: int = Field(default=0, ge=0)
+    match_source: CardMatchSource = Field(default="coarse", description="该卡片的最终筛选来源")
 
 
 class RecommendResponse(BaseModel):
     query: str
     message: str | None
+    match_mode: MatchMode = Field(default="coarse", description="本轮匹配模式: llm / coarse / coarse_fallback / none")
     cards: list[RecommendCard]

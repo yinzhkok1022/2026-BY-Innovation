@@ -10,7 +10,7 @@ import QuickExploreDrawer from '../components/QuickExploreDrawer.vue'
 import TechDetailDrawer from '../components/TechDetailDrawer.vue'
 import { useVirtualKeyboard } from '../composables/useVirtualKeyboard'
 import { useChat } from '../stores/chat'
-import { applyQuickPrompt, buildMatchPayload, buildTagBuckets, canSubmitMatch } from '../utils/matchQuery'
+import { applyQuickPrompt, buildMatchPayload, buildTagBuckets, canSubmitMatch, matchModeMeta } from '../utils/matchQuery'
 
 const chat = useChat()
 const { isKeyboardOpen } = useVirtualKeyboard()
@@ -22,6 +22,7 @@ const matchPhase = ref(1) // 1: 需求分析, 2: 智能匹配, 3: 推荐结果
 const searched = ref(false)
 const cards = ref([])
 const message = ref('')
+const matchMode = ref('')
 
 const allTechs = ref([])
 const hotTags = ref([])
@@ -90,6 +91,8 @@ const featuredCards = computed(() =>
 
 const displayCards = computed(() => (searched.value ? cards.value : featuredCards.value))
 
+const modeMeta = computed(() => (searched.value && cards.value.length > 0 ? matchModeMeta(matchMode.value) : null))
+
 const hasActiveState = computed(
   () => searched.value || query.value.trim().length > 0 || selectedTags.value.length > 0,
 )
@@ -135,12 +138,14 @@ async function runMatch() {
     if (seq !== searchSeq) return
     cards.value = result.cards || []
     message.value = result.message || ''
+    matchMode.value = result.match_mode || ''
     searched.value = true
     matchPhase.value = 3
   } catch (err) {
     if (seq !== searchSeq) return
     cards.value = []
     message.value = err.message || '推荐服务暂时不可用，请稍后重试'
+    matchMode.value = 'none'
     searched.value = true
     matchPhase.value = 3
   } finally {
@@ -175,6 +180,7 @@ function resetKiosk() {
   matchPhase.value = 1
   cards.value = []
   message.value = ''
+  matchMode.value = ''
   activeDetailTechId.value = ''
   exploreOpen.value = false
 }
@@ -267,12 +273,19 @@ function openTechFromExplore(techId) {
             </h2>
 
             <p v-if="matching">融合关键词粗排与大模型语义理解，为您锁定最契合的技术与展台</p>
-            <p v-else-if="searched && message && cards.length > 0" class="results-head__notice">
-              {{ message }}
-            </p>
-            <p v-else-if="searched && cards.length > 0">
-              基于技术能力、业务场景与多维需求标签的智能匹配
-            </p>
+            <div v-else-if="searched && cards.length > 0" class="results-head__subrow">
+              <span
+                v-if="modeMeta"
+                :class="['match-mode-badge', `match-mode-badge--${modeMeta.tone}`]"
+                data-testid="match-mode-badge"
+              >
+                <AppIcon :name="modeMeta.icon" :size="13" />
+                <span>{{ modeMeta.label }}</span>
+              </span>
+              <p :class="{ 'results-head__notice': Boolean(message) }">
+                {{ message || modeMeta?.desc || '基于技术能力、业务场景与多维需求标签的智能匹配' }}
+              </p>
+            </div>
             <p v-else-if="searched && cards.length === 0">
               {{ message || '可以换个说法描述，或点选下方热门标签直接探索' }}
             </p>
@@ -552,6 +565,49 @@ function openTechFromExplore(techId) {
 
 .results-head__notice {
   color: var(--kiosk-gold) !important;
+}
+
+.results-head__subrow {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.results-head__subrow p {
+  margin-top: 0;
+}
+
+.match-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.match-mode-badge--llm {
+  color: #67e8f9;
+  background: linear-gradient(95deg, rgba(6, 182, 212, 0.24) 0%, rgba(124, 58, 237, 0.32) 100%);
+  border: 1px solid rgba(34, 211, 238, 0.58);
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.24);
+}
+
+.match-mode-badge--coarse {
+  color: #93c5fd;
+  background: rgba(30, 58, 138, 0.42);
+  border: 1px dashed rgba(96, 165, 250, 0.52);
+}
+
+.match-mode-badge--fallback {
+  color: #fcd34d;
+  background: rgba(180, 83, 9, 0.26);
+  border: 1px solid rgba(251, 191, 36, 0.56);
 }
 
 /* 推荐卡片容器:3 张卡片在一屏内等比舒展 */

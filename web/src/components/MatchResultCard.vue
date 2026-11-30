@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { domainVisual } from '../utils/matchQuery'
+import { cardSourceMeta, domainVisual } from '../utils/matchQuery'
 
 const props = defineProps({
   card: { type: Object, required: true },
@@ -10,6 +10,10 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['detail'])
+
+const sourceMeta = computed(() =>
+  props.isMatched ? cardSourceMeta(props.card.match_source) : null,
+)
 
 const REASON_DISPLAY_MAX = 161
 const safeReason = computed(() => {
@@ -83,6 +87,14 @@ function openDetail() {
           <span v-if="Number(card.media_count) > 0" class="match-card__media">
             <AppIcon name="image" :size="12" />
             <span>含 {{ card.media_count }} 张图示</span>
+          </span>
+          <span
+            v-if="sourceMeta"
+            :class="['match-card__source', `match-card__source--${sourceMeta.tone}`]"
+            data-testid="card-match-source"
+          >
+            <AppIcon :name="sourceMeta.icon" :size="11" />
+            <span>{{ sourceMeta.label }}</span>
           </span>
         </div>
       </div>
@@ -279,6 +291,41 @@ function openDetail() {
   border-radius: 999px;
   background: rgba(139, 92, 246, 0.24);
   border: 1px solid rgba(167, 139, 250, 0.36);
+}
+
+.match-card__source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.match-card__source--llm {
+  color: #67e8f9;
+  background: rgba(6, 182, 212, 0.2);
+  border: 1px solid rgba(34, 211, 238, 0.45);
+}
+
+.match-card__source--semantic {
+  color: #e9d5ff;
+  background: rgba(139, 92, 246, 0.26);
+  border: 1px solid rgba(192, 132, 252, 0.5);
+}
+
+.match-card__source--coarse {
+  color: #93c5fd;
+  background: rgba(30, 58, 138, 0.34);
+  border: 1px dashed rgba(96, 165, 250, 0.42);
+}
+
+.match-card__source--fallback {
+  color: #fcd34d;
+  background: rgba(180, 83, 9, 0.24);
+  border: 1px solid rgba(251, 191, 36, 0.48);
 }
 
 .match-card__summary {

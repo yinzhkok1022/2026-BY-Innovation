@@ -256,6 +256,8 @@ def _build_card(
     lib: dict,
     reason: str | None,
     match_score: int,
+    *,
+    match_source: str = "coarse",
 ) -> dict:
     booth = get_booth(lib, tech["booth_id"])
     safe_reason = _sanitize_reason(reason or _mock_reason(display_query, tech), tech)
@@ -271,6 +273,7 @@ def _build_card(
         "booth_name": booth["name"] if booth else "",
         "department": tech["department"],
         "media_count": len(tech.get("media") or []),
+        "match_source": match_source,
     }
 
 
@@ -368,11 +371,21 @@ def _build_coarse_top3_cards(
     coarse_candidates: list[dict],
     kw_scores: dict[str, int],
     lib: dict,
+    *,
+    match_source: str = "coarse",
 ) -> list[dict]:
     top3 = coarse_candidates[:3]
     scores = _enforce_descending_scores([kw_scores[t["id"]] for t in top3])
     return [
-        _build_card(display_query, rank, tech, lib, _mock_reason(display_query, tech), score)
+        _build_card(
+            display_query,
+            rank,
+            tech,
+            lib,
+            _mock_reason(display_query, tech),
+            score,
+            match_source=match_source,
+        )
         for rank, (tech, score) in enumerate(zip(top3, scores), start=1)
     ]
 
@@ -395,7 +408,7 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
 
     # 业务层守卫:空查询且无标签直接拒答,堵住绕过 Pydantic 校验的调用面
     if not q and not selected_tags:
-        return {"query": query, "message": _NO_MATCH_MESSAGE, "cards": []}
+        return {"query": query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
 
     bump_search()
     # 无额外标签时按双参调用 _coarse_candidates,兼容既有单测对 2/3 参签名的 monkeypatch
@@ -408,17 +421,23 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
 
     if settings.mock_ai:
         if not coarse_candidates:
-            return {"query": display_query, "message": _NO_MATCH_MESSAGE, "cards": []}
-        cards = _build_coarse_top3_cards(display_query, coarse_candidates, kw_scores, lib)
-        return {"query": display_query, "message": None, "cards": cards}
+            return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
+        cards = _build_coarse_top3_cards(
+            display_query,
+            coarse_candidates,
+            kw_scores,
+            lib,
+            match_source="coarse",
+        )
+        return {"query": display_query, "message": None, "match_mode": "coarse", "cards": cards}
 
     if not coarse_candidates and not selected_tags and not _MEANINGFUL_CHAR_RE.search(q):
-        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "cards": []}
+        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
 
     semantic_candidates = _semantic_supplement_candidates(lib, coarse_candidates)
     all_candidates = [*coarse_candidates, *semantic_candidates]
     if not all_candidates:
-        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "cards": []}
+        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
 
     prompt = (
         _user_prompt(q, coarse_candidates, selected_tags, semantic_candidates=semantic_candidates)
@@ -443,9 +462,25 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
         # 网关抖动/超时/畸形响应时:有粗排命中则返回粗排 top3,纯语义兜底无字面命中时不硬凑无关结果
         logger.warning("推荐 LLM 精选降级 (%s, coarse=%d)", type(exc).__name__, len(coarse_candidates))
         if not coarse_candidates:
-            return {"query": display_query, "message": _SEMANTIC_FALLBACK_UNAVAILABLE_MESSAGE, "cards": []}
-        cards = _build_coarse_top3_cards(display_query, coarse_candidates, kw_scores, lib)
-        return {"query": display_query, "message": "AI 精选暂时不可用,以下为按相关度的粗排结果", "cards": cards}
+            return {
+                "query": display_query,
+                "message": _SEMANTIC_FALLBACK_UNAVAILABLE_MESSAGE,
+                "match_mode": "none",
+                "cards": [],
+            }
+        cards = _build_coarse_top3_cards(
+            display_query,
+            coarse_candidates,
+            kw_scores,
+            lib,
+            match_source="coarse_fallback",
+        )
+        return {
+            "query": display_query,
+            "message": "AI 精选暂时不可用,以下为按相关度的粗排结果",
+            "match_mode": "coarse_fallback",
+            "cards": cards,
+        }
 
     candidate_rank = {tech["id"]: rank for rank, tech in enumerate(all_candidates)}
     raw_ids = result.get("tech_ids")
@@ -461,18 +496,27 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
     raw_scores = result.get("scores")
     raw_scores = raw_scores if isinstance(raw_scores, dict) else {}
     if not chosen_ids:
-        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "cards": []}
+        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
 
+    coarse_ids = {tech["id"] for tech in coarse_candidates}
     tech_by_id = {tech["id"]: tech for tech in all_candidates}
     fused_scores = _enforce_descending_scores([
         _fuse_match_score(_parse_llm_score(raw_scores, tid), kw_scores.get(tid, _SEMANTIC_BASE_KW_SCORE))
         for tid in chosen_ids
     ])
     cards = [
-        _build_card(display_query, rank, tech_by_id[tid], lib, _reason_text(reasons, tid), score)
+        _build_card(
+            display_query,
+            rank,
+            tech_by_id[tid],
+            lib,
+            _reason_text(reasons, tid),
+            score,
+            match_source="llm" if tid in coarse_ids else "llm_semantic",
+        )
         for rank, (tid, score) in enumerate(zip(chosen_ids, fused_scores), start=1)
     ]
-    return {"query": display_query, "message": None, "cards": cards}
+    return {"query": display_query, "message": None, "match_mode": "llm", "cards": cards}
 
 
 def _reason_text(reasons: dict, tid: str) -> str | None:

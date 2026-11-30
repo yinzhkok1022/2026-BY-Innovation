@@ -5,7 +5,9 @@ import {
   buildMatchPayload,
   buildTagBuckets,
   canSubmitMatch,
+  cardSourceMeta,
   domainVisual,
+  matchModeMeta,
 } from '../matchQuery'
 
 describe('matchQuery(电子屏查询与标签工具)', () => {
@@ -59,5 +61,18 @@ describe('matchQuery(电子屏查询与标签工具)', () => {
     expect(domainVisual('机器人', ['机器人']).icon).toBe('bot')
     expect(domainVisual('新能源', ['储能']).icon).toBe('bolt')
     expect(domainVisual('人工智能', ['大模型']).icon).toBe('cloud')
+  })
+
+  it('matchModeMeta 与 cardSourceMeta 明确区分 LLM 精选与关键词粗排', () => {
+    expect(matchModeMeta('llm')).toMatchObject({ label: 'AI 大模型精选', tone: 'llm' })
+    expect(matchModeMeta('coarse')).toMatchObject({ label: '关键词粗排', tone: 'coarse' })
+    expect(matchModeMeta('coarse_fallback')).toMatchObject({ label: '关键词粗排（AI 降级）', tone: 'fallback' })
+    expect(matchModeMeta('none')).toBeNull()
+
+    expect(cardSourceMeta('llm')).toMatchObject({ label: 'LLM 精选', tone: 'llm' })
+    expect(cardSourceMeta('llm_semantic')).toMatchObject({ label: 'LLM 语义发现', tone: 'semantic' })
+    expect(cardSourceMeta('coarse')).toMatchObject({ label: '关键词粗排', tone: 'coarse' })
+    expect(cardSourceMeta('coarse_fallback')).toMatchObject({ label: '粗排降级', tone: 'fallback' })
+    expect(cardSourceMeta('')).toBeNull()
   })
 })

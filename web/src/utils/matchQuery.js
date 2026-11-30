@@ -118,3 +118,39 @@ export function domainVisual(field = '', tags = [], department = '', name = '') 
     glow: 'rgba(99, 102, 241, 0.46)',
   }
 }
+
+const MATCH_MODE_META = {
+  llm: {
+    label: 'AI 大模型精选',
+    icon: 'spark',
+    tone: 'llm',
+    desc: '由大模型结合语义理解与成果库事实精选排序',
+  },
+  coarse: {
+    label: '关键词粗排',
+    icon: 'search',
+    tone: 'coarse',
+    desc: '离线关键词与需求标签粗排匹配（未调用大模型）',
+  },
+  coarse_fallback: {
+    label: '关键词粗排（AI 降级）',
+    icon: 'sliders',
+    tone: 'fallback',
+    desc: '大模型暂不可用，已自动降级为关键词与标签粗排',
+  },
+}
+
+const CARD_SOURCE_META = {
+  llm: { label: 'LLM 精选', icon: 'spark', tone: 'llm' },
+  llm_semantic: { label: 'LLM 语义发现', icon: 'spark', tone: 'semantic' },
+  coarse: { label: '关键词粗排', icon: 'search', tone: 'coarse' },
+  coarse_fallback: { label: '粗排降级', icon: 'sliders', tone: 'fallback' },
+}
+
+export function matchModeMeta(matchMode = '') {
+  return MATCH_MODE_META[matchMode] || null
+}
+
+export function cardSourceMeta(matchSource = '') {
+  return CARD_SOURCE_META[matchSource] || null
+}

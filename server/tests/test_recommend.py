@@ -592,5 +592,49 @@ def test_reason_percentage_whitespace_normalized_for_whitelist_and_masks_fabrica
     assert out.count("[已屏蔽]") == 3
 
 
+async def test_recommend_exposes_match_mode_and_card_source(client, monkeypatch):
+    """响应必须明确标出本轮推荐是由 LLM 精选、关键词粗排还是粗排降级产出。"""
+    from app import recommend as rec_mod
+
+    # 1. MOCK 离线模式 -> match_mode='coarse', card.match_source='coarse'
+    r_mock = (await client.post("/api/recommend", json={"query": "机器人自动化"})).json()
+    assert r_mock["match_mode"] == "coarse"
+    assert all(c["match_source"] == "coarse" for c in r_mock["cards"])
+
+    # 2. 真实 LLM 模式:同时包含粗排命中(T001 -> llm)与全库语义补充命中(T020 -> llm_semantic)
+    async def fake_llm(system, user, mock):
+        return {
+            "tech_ids": ["T001", "T020"],
+            "scores": {"T001": 94, "T020": 89},
+            "reasons": {"T001": "协作机器人", "T020": "自动整理会议纪要"},
+        }
+
+    monkeypatch.setattr(
+        rec_mod,
+        "_coarse_candidates",
+        lambda query, lib, limit=8: [t for t in lib["techs"] if t["id"] == "T001"],
+    )
+    monkeypatch.setattr(rec_mod, "complete_json", fake_llm)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    r_llm = (await client.post("/api/recommend", json={"query": "机器人与会议记录"})).json()
+    assert r_llm["match_mode"] == "llm"
+    assert [c["match_source"] for c in r_llm["cards"]] == ["llm", "llm_semantic"]
+
+    # 3. 真实 LLM 失败降级为粗排 -> match_mode='coarse_fallback', card.match_source='coarse_fallback'
+    async def boom(system, user, mock):
+        raise LLMError("502")
+
+    monkeypatch.setattr(rec_mod, "complete_json", boom)
+    r_fb = (await client.post("/api/recommend", json={"query": "机器人"})).json()
+    assert r_fb["match_mode"] == "coarse_fallback"
+    assert all(c["match_source"] == "coarse_fallback" for c in r_fb["cards"])
+
+    # 4. 无结果 -> match_mode='none'
+    monkeypatch.setattr(rec_mod, "_coarse_candidates", lambda query, lib, limit=8: [])
+    r_none = (await client.post("/api/recommend", json={"query": "###"})).json()
+    assert r_none["match_mode"] == "none"
+
+
 
 
