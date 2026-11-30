@@ -10,7 +10,7 @@ import QuickExploreDrawer from '../components/QuickExploreDrawer.vue'
 import TechDetailDrawer from '../components/TechDetailDrawer.vue'
 import { useVirtualKeyboard } from '../composables/useVirtualKeyboard'
 import { useChat } from '../stores/chat'
-import { buildMatchPayload, buildTagBuckets, canSubmitMatch } from '../utils/matchQuery'
+import { applyQuickPrompt, buildMatchPayload, buildTagBuckets, canSubmitMatch } from '../utils/matchQuery'
 
 const chat = useChat()
 const { isKeyboardOpen } = useVirtualKeyboard()
@@ -149,7 +149,10 @@ async function runMatch() {
 }
 
 function onQuickPrompt(text) {
-  query.value = text
+  if (matching.value) return
+  const next = applyQuickPrompt(text)
+  query.value = next.query
+  selectedTags.value = next.selectedTags
   runMatch()
 }
 

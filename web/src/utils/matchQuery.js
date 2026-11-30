@@ -24,6 +24,16 @@ export function buildMatchPayload(query, selectedTags = []) {
 }
 
 /**
+ * 选中快捷提问词时生成独立查询状态：填入提问文本并清空已选标签，避免旧标签污染本次匹配。
+ */
+export function applyQuickPrompt(promptText = '') {
+  return {
+    query: String(promptText || '').slice(0, MAX_QUERY_LEN),
+    selectedTags: [],
+  }
+}
+
+/**
  * 将库内高频标签与全量标签合并去重,切分为首屏主标签与「其他 ∨」扩展池。
  */
 export function buildTagBuckets(hotTags = [], allTechs = [], primaryCount = 7) {

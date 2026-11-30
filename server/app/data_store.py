@@ -4,6 +4,7 @@
 测试与导入流程可用环境变量 INNOVATION_DATA_DIR 指向隔离的数据目录。
 """
 
+import copy
 import json
 import os
 import re
@@ -20,20 +21,42 @@ _LIB_FILES = ("techs", "booths", "experts", "departments")
 # 期间也不会读到半新半旧的文件组合
 _IO_LOCK = threading.RLock()
 
+# 进程内库快照缓存:以解析后的目录路径为键,记录 (4 文件 stat 签名, 库字典快照)
+_LIB_CACHE: dict[Path, tuple[tuple[tuple[int, int], ...], dict]] = {}
+
 
 def _data_dir() -> Path:
     override = os.environ.get("INNOVATION_DATA_DIR")
     return Path(override) if override else _DEFAULT_DIR
 
 
+def _stat_signature(data_dir: Path) -> tuple[tuple[int, int], ...]:
+    return tuple(
+        (st.st_mtime_ns, st.st_size)
+        for st in ((data_dir / f"{name}.json").stat() for name in _LIB_FILES)
+    )
+
+
 def load_library() -> dict:
     data_dir = _data_dir()
-    lib = {}
+    cache_key = data_dir.resolve()
     with _IO_LOCK:
+        try:
+            sig = _stat_signature(data_dir)
+        except OSError:
+            _LIB_CACHE.pop(cache_key, None)
+            raise
+        cached = _LIB_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            return copy.deepcopy(cached[1])
+
+        _LIB_CACHE.pop(cache_key, None)
+        lib = {}
         for name in _LIB_FILES:
             with open(data_dir / f"{name}.json", encoding="utf-8") as f:
                 lib[name] = json.load(f)
-    return lib
+        _LIB_CACHE[cache_key] = (sig, lib)
+        return copy.deepcopy(lib)
 
 
 def save_library(lib: dict) -> None:
@@ -44,6 +67,7 @@ def save_library(lib: dict) -> None:
     也不会误删其他调用在途的临时文件(锁外清理曾是并发 500 根因)。
     """
     data_dir = _data_dir()
+    cache_key = data_dir.resolve()
     payloads = {
         name: json.dumps(lib[name], ensure_ascii=False, indent=2) + "\n"
         for name in _LIB_FILES
@@ -59,8 +83,13 @@ def save_library(lib: dict) -> None:
                     f.flush()
                     os.fsync(f.fileno())
                 tmp_files[name] = tmp
+            _LIB_CACHE.pop(cache_key, None)
             for name, tmp in tmp_files.items():
                 os.replace(tmp, data_dir / f"{name}.json")
+            _LIB_CACHE[cache_key] = (
+                _stat_signature(data_dir),
+                {name: json.loads(text) for name, text in payloads.items()},
+            )
     finally:
         for tmp in tmp_files.values():
             tmp.unlink(missing_ok=True)

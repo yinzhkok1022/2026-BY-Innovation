@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_QUERY_LEN,
+  applyQuickPrompt,
   buildMatchPayload,
   buildTagBuckets,
   canSubmitMatch,
@@ -21,6 +22,24 @@ describe('matchQuery(电子屏查询与标签工具)', () => {
     const payload = buildMatchPayload(`  ${longText}  `, ['人工智能', ' 人工智能 ', '大模型', ''])
     expect(payload.query).toHaveLength(MAX_QUERY_LEN)
     expect(payload.tags).toEqual(['人工智能', '大模型'])
+  })
+
+  it('applyQuickPrompt 填入快捷提问词并清空已选标签，避免旧标签污染推荐', () => {
+    const next = applyQuickPrompt('寻找AI质检方案')
+    expect(next).toEqual({
+      query: '寻找AI质检方案',
+      selectedTags: [],
+    })
+    expect(buildMatchPayload(next.query, next.selectedTags)).toEqual({
+      query: '寻找AI质检方案',
+      tags: [],
+    })
+
+    const overLong = applyQuickPrompt('问'.repeat(MAX_QUERY_LEN + 15))
+    expect(overLong.query).toHaveLength(MAX_QUERY_LEN)
+    expect(overLong.selectedTags).toEqual([])
+
+    expect(applyQuickPrompt(null)).toEqual({ query: '', selectedTags: [] })
   })
 
   it('buildTagBuckets 优先保留高频标签并无重复切分主池与扩展池', () => {

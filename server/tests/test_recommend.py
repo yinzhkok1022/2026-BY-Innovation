@@ -339,3 +339,258 @@ async def test_recommend_card_exposes_media_count(client, tmp_path, monkeypatch)
     assert t001_card["media_count"] == 2
 
 
+async def test_recommend_llm_timeout_falls_back_to_coarse_within_budget(client, monkeypatch):
+    """LLM 挂起超时时,必须在后端预算内及时截断并降级返回粗排 top3,避免与前端 35s 超时倒挂。"""
+    import asyncio
+    import time
+    from app import llm, recommend as rec_mod
+
+    monkeypatch.setattr(rec_mod, "_RECOMMEND_LLM_TOTAL_TIMEOUT", 0.12)
+    monkeypatch.setattr(rec_mod, "_RECOMMEND_LLM_ATTEMPT_TIMEOUT", 0.06)
+    monkeypatch.setattr(llm, "_RETRY_BACKOFF_SECONDS", 0.01)
+    monkeypatch.setattr(llm, "_MIN_CALL_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(
+        rec_mod,
+        "settings",
+        Settings(mock_ai=False, llm_base_url="https://api.example.com/v1", llm_api_key="sk-x", llm_model="m"),
+    )
+    monkeypatch.setattr(
+        llm,
+        "settings",
+        Settings(mock_ai=False, llm_base_url="https://api.example.com/v1", llm_api_key="sk-x", llm_model="m"),
+    )
+
+    class HangingClient:
+        async def post(self, url, **kwargs):
+            await asyncio.sleep(2.0)
+            raise AssertionError("should have timed out")
+
+    monkeypatch.setattr(llm, "_get_client", lambda: HangingClient())
+
+    start = time.monotonic()
+    resp = await client.post("/api/recommend", json={"query": "机器人"})
+    elapsed = time.monotonic() - start
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert 1 <= len(body["cards"]) <= 3
+    assert "粗排结果" in body["message"]
+    assert elapsed < 0.4
+
+
+async def test_recommend_outer_wait_for_guards_slow_monkeypatched_complete_json(client, monkeypatch):
+    """即使 complete_json 自身阻塞不响应内部预算,外层 wait_for 仍能按时兜底降级。"""
+    import asyncio
+    from app import recommend as rec_mod
+
+    monkeypatch.setattr(rec_mod, "_RECOMMEND_LLM_TOTAL_TIMEOUT", 0.05)
+
+    async def slow_complete_json(system, user, mock):
+        await asyncio.sleep(2.0)
+        return {"tech_ids": ["T001"], "reasons": {}}
+
+    monkeypatch.setattr(rec_mod, "complete_json", slow_complete_json)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    resp = await client.post("/api/recommend", json={"query": "机器人"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert 1 <= len(body["cards"]) <= 3
+    assert "粗排结果" in body["message"]
+
+
+def test_backend_llm_budgets_stay_below_frontend_timeouts():
+    """契约守护:后端各场景 LLM 总预算必须严格小于对应前端请求超时,防止超时倒挂。"""
+    from app import chat, llm, ppt_importer, recommend
+
+    # 前端 /api/recommend 与 /api/chat 超时为 35s
+    assert recommend._RECOMMEND_LLM_TOTAL_TIMEOUT < 35.0
+    assert recommend._RECOMMEND_LLM_ATTEMPT_TIMEOUT < recommend._RECOMMEND_LLM_TOTAL_TIMEOUT
+    assert chat._CHAT_LLM_TOTAL_TIMEOUT < 35.0
+    assert chat._CHAT_LLM_ATTEMPT_TIMEOUT < chat._CHAT_LLM_TOTAL_TIMEOUT
+    # 前端 /api/admin/llm-config/test 超时为 25s
+    assert llm._PROBE_TIMEOUT_SECONDS < 25.0
+    # 前端 /api/admin/import/ppt/validate 超时为 90s
+    assert ppt_importer._PPT_LLM_TOTAL_TIMEOUT < 90.0
+    assert ppt_importer._PPT_VISION_TOTAL_TIMEOUT < ppt_importer._PPT_LLM_TOTAL_TIMEOUT
+
+
+def test_coarse_synonym_expansion_recalls_without_hurting_negatives():
+    """轻量同义词组在无字面 2-gram 重合时也能召回对应技术,且不误命中日常负例。"""
+    from app.data_store import load_library
+    from app.recommend import _coarse_candidates
+
+    lib = load_library()
+    assert any(t["id"] == "T002" for t in _coarse_candidates("产线瑕疵排查", lib))
+    assert any(t["id"] in {"T003", "T011"} for t in _coarse_candidates("工厂省电降耗方案", lib))
+    for neg in ("公司班车路线怎么查", "食堂今天有什么菜", "附近哪家健身房比较好"):
+        assert _coarse_candidates(neg, lib) == []
+
+
+async def test_real_llm_falls_back_to_compact_catalog_when_coarse_empty(client, monkeypatch):
+    """真实模式下字面粗排 0 命中时,自动向 LLM 提供 <=60 条库内紧凑摘要做语义兜底,并由库重建事实。"""
+    from app import recommend as rec_mod
+
+    seen = {}
+
+    async def fake(system, user, mock):
+        seen["user"] = user
+        return {
+            "tech_ids": ["T002", "T999"],
+            "scores": {"T002": 93},
+            "reasons": {"T002": "可识别微小不良品,并保留库内事实 99.8%,屏蔽编造 77%"},
+        }
+
+    monkeypatch.setattr(rec_mod, "complete_json", fake)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    # 无任何字面 2-gram 与同义词命中的纯语义改写提问
+    resp = await client.post("/api/recommend", json={"query": "帮工厂减少老工人肉眼挑次品的疏漏"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["cards"]) == 1
+    card = body["cards"][0]
+    assert card["tech_id"] == "T002"
+    assert card["booth_id"] != "" and card["booth_name"] != ""
+    assert "77%" not in card["reason"] and "[已屏蔽]" in card["reason"]
+    assert "T002" in seen["user"]
+    assert card["match_score"] >= 80
+
+
+async def test_real_llm_supplements_compact_catalog_when_coarse_sparse(client, monkeypatch):
+    """粗排仅命中 1~2 条时,补充其余库内紧凑摘要,避免单字面噪声遮蔽真实语义匹配。"""
+    from app import recommend as rec_mod
+
+    seen = {}
+
+    async def fake(system, user, mock):
+        seen["user"] = user
+        return {"tech_ids": ["T020"], "scores": {"T020": 90}, "reasons": {"T020": "支持自动整理纪要"}}
+
+    # 模拟粗排只意外命中 1 条 T001,真实目标 T020 未被粗排命中
+    monkeypatch.setattr(
+        rec_mod,
+        "_coarse_candidates",
+        lambda query, lib, limit=8: [t for t in lib["techs"] if t["id"] == "T001"],
+    )
+    monkeypatch.setattr(rec_mod, "complete_json", fake)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    resp = await client.post("/api/recommend", json={"query": "开完会不想手动整理发言"})
+    assert resp.status_code == 200
+    cards = resp.json()["cards"]
+    assert [c["tech_id"] for c in cards] == ["T020"]
+    assert "T001" in seen["user"] and "T020" in seen["user"]
+
+
+async def test_real_llm_failure_with_zero_coarse_does_not_fabricate_cards(client, monkeypatch):
+    """字面粗排 0 命中且 LLM 不可用时,不得强行返回无关成果。"""
+    from app import recommend as rec_mod
+
+    async def boom(system, user, mock):
+        raise LLMError("网关超时")
+
+    monkeypatch.setattr(rec_mod, "complete_json", boom)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    resp = await client.post("/api/recommend", json={"query": "帮工厂减少老工人肉眼挑次品的疏漏"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["cards"] == []
+    assert "不可用" in body["message"]
+
+
+async def test_punctuation_only_query_skips_llm_in_real_mode(client, monkeypatch):
+    """纯符号查询在真实模式下也不应浪费全库 LLM 调用。"""
+    from app import recommend as rec_mod
+
+    called = False
+
+    async def fake(system, user, mock):
+        nonlocal called
+        called = True
+        return {"tech_ids": ["T001"], "reasons": {}}
+
+    monkeypatch.setattr(rec_mod, "complete_json", fake)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    resp = await client.post("/api/recommend", json={"query": "###!!!"})
+    assert resp.status_code == 200
+    assert resp.json()["cards"] == []
+    assert called is False
+
+
+async def test_semantic_supplement_caps_50_to_60_techs_with_compact_digest(monkeypatch):
+    """50 条规模库兜底时全量送入紧凑摘要且不携带冗长媒体图注,控制 prompt 体积。"""
+    from app import recommend as rec_mod
+
+    lib = {
+        "techs": [
+            {
+                "id": f"T{i:03d}",
+                "name": f"成果{i}",
+                "department": "研发部",
+                "field": "数字化",
+                "tags": ["效率"],
+                "summary": "S" * 200,
+                "problems": "P" * 200,
+                "scenarios": "C" * 200,
+                "core_tech": "UNIQUE_CORE_FIELD_SHOULD_OMIT",
+                "booth_id": "A01",
+                "media": [{"slide_title": "架构", "caption": "UNIQUE_MEDIA_OMIT"}],
+            }
+            for i in range(1, 51)
+        ],
+        "booths": [{"id": "A01", "name": "A区01号"}],
+        "experts": [],
+        "departments": [],
+    }
+    seen = {}
+
+    async def fake(system, user, mock):
+        seen["user"] = user
+        return {"tech_ids": ["T042"], "scores": {"T042": 88}, "reasons": {"T042": "符合需求"}}
+
+    monkeypatch.setattr(rec_mod, "complete_json", fake)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    res = await rec_mod.recommend("完全无法字面命中的语义提问", lib)
+    assert [c["tech_id"] for c in res["cards"]] == ["T042"]
+    assert "T050" in seen["user"]
+    assert "UNIQUE_CORE_FIELD_SHOULD_OMIT" not in seen["user"]
+    assert "UNIQUE_MEDIA_OMIT" not in seen["user"]
+
+
+def test_reason_percentage_whitespace_normalized_for_whitelist_and_masks_fabricated():
+    """百分比内部空白(如 '99.6 %')在事实白名单与输出校验间统一归一化,编造百分比(含带空格)仍打码。"""
+    from app.recommend import _sanitize_reason, _tech_fact_tokens
+
+    tech = {
+        "id": "T090",
+        "name": "视觉质检平台",
+        "department": "质量部",
+        "field": "智能制造",
+        "summary": "缺陷检出率达到 99.6%，误报率降至 0.4 %，覆盖工位 12",
+        "problems": "%待优化项不与前字段数字拼接",
+        "advantages": "平均吞吐提升 42 %",
+        "booth_id": "B05",
+    }
+
+    allowed_ids, allowed_pct = _tech_fact_tokens(tech)
+    assert allowed_ids == {"T090", "B05"}
+    assert allowed_pct == {"99.6%", "0.4%", "42%"}
+    assert "12%" not in allowed_pct
+
+    # 库内无空格 '99.6%' 命中输出 '99.6 %'；库内带空格 '0.4 %'/'42 %' 命中输出 '0.4%'/'42\t%'
+    out = _sanitize_reason(
+        "展台 B05 的 T090 检出率 99.6 %，误报率 0.4%，吞吐提升 42\t%；而非编造的 99% 或 88 % 或 12%",
+        tech,
+    )
+    assert "B05" in out and "T090" in out
+    assert "99.6%" in out and "0.4%" in out and "42%" in out
+    assert "99%" not in out and "88" not in out and "12%" not in out
+    assert out.count("[已屏蔽]") == 3
+
+
+
+

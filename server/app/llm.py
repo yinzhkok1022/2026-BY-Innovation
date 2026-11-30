@@ -9,12 +9,15 @@ MOCK_AI=false 时按 OpenAI Chat Completions 协议真实调用:
 
 import asyncio
 import base64
+import contextvars
 import io
 import json
 import os
 import ssl
 import time
 import urllib.request
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 import httpx
 from PIL import Image
@@ -26,6 +29,8 @@ _TIMEOUT_SECONDS = 30.0
 _VISION_TIMEOUT_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 20.0
 _PROBE_MAX_TOKENS = 512
+_RETRY_BACKOFF_SECONDS = 0.5
+_MIN_CALL_TIMEOUT_SECONDS = 0.2
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 _PROXY_FALLBACK_STATUS = {502, 503, 504}
 _PROBE_IMAGE_DATA_URL: str | None = None
@@ -34,6 +39,71 @@ _PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "http
 
 class LLMError(RuntimeError):
     """LLM 服务不可用或响应不符合 OpenAI 兼容约定。"""
+
+
+class LLMTimeoutError(LLMError):
+    """LLM 请求超时或耗尽总时间预算。"""
+
+
+@dataclass(frozen=True)
+class _RequestBudget:
+    deadline: float
+    attempt_timeout: float | None = None
+
+
+_BUDGET_VAR: contextvars.ContextVar[_RequestBudget | None] = contextvars.ContextVar(
+    "llm_request_budget",
+    default=None,
+)
+
+
+@contextmanager
+def timeout_budget(total_seconds: float, *, attempt_seconds: float | None = None):
+    """为当前上下文设定 LLM 总耗时预算与单次请求上限,防止重试叠加导致超时倒挂。
+
+    若外层已存在更早的 deadline,取两者更早者,避免内层意外放宽外层预算。
+    """
+    new_deadline = time.monotonic() + max(0.0, float(total_seconds))
+    parent = _BUDGET_VAR.get()
+    if parent is not None:
+        deadline = min(parent.deadline, new_deadline)
+        if attempt_seconds is None:
+            eff_attempt = parent.attempt_timeout
+        elif parent.attempt_timeout is None:
+            eff_attempt = attempt_seconds
+        else:
+            eff_attempt = min(parent.attempt_timeout, attempt_seconds)
+    else:
+        deadline = new_deadline
+        eff_attempt = attempt_seconds
+    token = _BUDGET_VAR.set(_RequestBudget(deadline=deadline, attempt_timeout=eff_attempt))
+    try:
+        yield
+    finally:
+        _BUDGET_VAR.reset(token)
+
+
+def remaining_budget() -> float | None:
+    """返回当前上下文剩余预算秒数;未设置预算时返回 None。"""
+    budget = _BUDGET_VAR.get()
+    if budget is None:
+        return None
+    return max(0.0, budget.deadline - time.monotonic())
+
+
+def _effective_call_timeout(requested_timeout: float | None) -> float | None:
+    budget = _BUDGET_VAR.get()
+    if budget is None:
+        return requested_timeout
+    remaining = budget.deadline - time.monotonic()
+    if remaining <= _MIN_CALL_TIMEOUT_SECONDS:
+        raise LLMTimeoutError("LLM 请求超时(已达时间上限)")
+    cap = remaining
+    if budget.attempt_timeout is not None:
+        cap = min(cap, budget.attempt_timeout)
+    if requested_timeout is not None:
+        cap = min(cap, requested_timeout)
+    return max(0.05, cap)
 
 
 _client: httpx.AsyncClient | None = None
@@ -120,6 +190,30 @@ def _select_client(
     return client
 
 
+async def _post_with_budget(
+    client: httpx.AsyncClient,
+    url: str,
+    post_kwargs: dict,
+) -> httpx.Response:
+    """按剩余预算钳位单次 HTTP 请求超时,并辅以 asyncio.wait_for 防止底层阻塞穿透预算。"""
+    kwargs = dict(post_kwargs)
+    rem = remaining_budget()
+    if rem is not None:
+        if rem <= _MIN_CALL_TIMEOUT_SECONDS:
+            raise LLMTimeoutError("LLM 请求超时(已达时间上限)")
+        req_timeout = kwargs.get("timeout")
+        limit = min(float(req_timeout), rem) if isinstance(req_timeout, (int, float)) else rem
+        limit = max(0.05, limit)
+        kwargs["timeout"] = limit
+        wall_limit = limit + min(0.05, limit * 0.25)
+        return await asyncio.wait_for(client.post(url, **kwargs), timeout=wall_limit)
+    req_timeout = kwargs.get("timeout")
+    if isinstance(req_timeout, (int, float)) and req_timeout > 0:
+        wall_limit = float(req_timeout) + 0.05
+        return await asyncio.wait_for(client.post(url, **kwargs), timeout=wall_limit)
+    return await client.post(url, **kwargs)
+
+
 async def _post_with_proxy_fallback(
     url: str,
     post_kwargs: dict,
@@ -140,19 +234,25 @@ async def _post_with_proxy_fallback(
         and used_proxy
     )
     try:
-        resp = await client.post(url, **post_kwargs)
+        resp = await _post_with_budget(client, url, post_kwargs)
     except (httpx.ProxyError, httpx.ConnectError):
         if not can_fallback_direct:
             raise
+        rem = remaining_budget()
+        if rem is not None and rem <= _MIN_CALL_TIMEOUT_SECONDS:
+            raise
         direct_client = _select_client(url, verify_ssl=verify_ssl, force_trust_env=False)
-        return await direct_client.post(url, **post_kwargs), False
+        return await _post_with_budget(direct_client, url, post_kwargs), False
 
     if can_fallback_direct and resp.status_code in _PROXY_FALLBACK_STATUS:
+        rem = remaining_budget()
+        if rem is not None and rem <= _MIN_CALL_TIMEOUT_SECONDS:
+            return resp, True
         direct_client = _select_client(url, verify_ssl=verify_ssl, force_trust_env=False)
         try:
-            direct_resp = await direct_client.post(url, **post_kwargs)
+            direct_resp = await _post_with_budget(direct_client, url, post_kwargs)
             return direct_resp, False
-        except httpx.HTTPError:
+        except (httpx.HTTPError, TimeoutError, LLMTimeoutError):
             return resp, True
     return resp, used_proxy
 
@@ -241,12 +341,16 @@ async def complete_json(
             model=model,
             timeout=effective_timeout,
         )
+    except LLMTimeoutError:
+        # 超时/预算耗尽时不再退回普通模式重复等待,直接交给上层降级
+        raise
     except LLMError as exc:
         # 部分自部署模型/视觉模型不支持 response_format=json_object(常返回 HTTP 400/422),
-        # 自动退回普通模式再试一次
+        # 在仍有剩余预算时自动退回普通模式再试一次
         msg = str(exc)
         can_fallback = is_multimodal or ("HTTP 400" in msg) or ("HTTP 422" in msg)
-        if not can_fallback:
+        rem = remaining_budget()
+        if not can_fallback or (rem is not None and rem <= _MIN_CALL_TIMEOUT_SECONDS):
             raise
         content = await _chat(
             messages=messages,
@@ -295,14 +399,19 @@ async def _chat_once(
         "headers": {"Authorization": f"Bearer {target_key}"},
         "follow_redirects": False,  # 凭据不随重定向外带
     }
-    if timeout is not None:
-        post_kwargs["timeout"] = timeout
+    effective_timeout = _effective_call_timeout(timeout)
+    if effective_timeout is not None:
+        post_kwargs["timeout"] = effective_timeout
     resp, _ = await _post_with_proxy_fallback(target_url, post_kwargs)
     resp.raise_for_status()
     try:
         return resp.json()["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise LLMError("LLM 响应缺少 choices/message/content") from exc
+
+
+def _is_timeout_exception(exc: BaseException | None) -> bool:
+    return isinstance(exc, (httpx.TimeoutException, TimeoutError, LLMTimeoutError))
 
 
 async def _chat(
@@ -315,7 +424,9 @@ async def _chat(
     timeout: float | None = None,
 ) -> str:
     last_exc: Exception | None = None
+    attempts_made = 0
     for attempt in range(2):
+        attempts_made += 1
         try:
             return await _chat_once(
                 messages,
@@ -330,10 +441,16 @@ async def _chat(
             if status not in _RETRYABLE_STATUS:
                 raise LLMError(f"LLM 服务返回 HTTP {status}") from exc
             last_exc = exc
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
+        except (httpx.TimeoutException, TimeoutError, LLMTimeoutError, httpx.TransportError) as exc:
             last_exc = exc
         if attempt == 0:
-            await asyncio.sleep(0.5)
+            rem = remaining_budget()
+            if rem is not None and rem <= _RETRY_BACKOFF_SECONDS + _MIN_CALL_TIMEOUT_SECONDS:
+                break
+            await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
+    if _is_timeout_exception(last_exc):
+        suffix = "(已重试)" if attempts_made > 1 else ""
+        raise LLMTimeoutError(f"LLM 服务响应超时{suffix}") from last_exc
     raise LLMError("LLM 服务暂时不可用(已重试)") from last_exc
 
 
@@ -402,22 +519,23 @@ async def probe_connection(
     }
     used_proxy = False
     try:
-        resp, used_proxy = await _post_with_proxy_fallback(
-            url,
-            {
-                "json": payload,
-                "headers": {"Authorization": f"Bearer {api_key}"},
-                "follow_redirects": False,
-                "timeout": _PROBE_TIMEOUT_SECONDS,
-            },
-            verify_ssl=verify_ssl,
-            proxy_mode=proxy_mode,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if not isinstance(data, dict):
-            raise TypeError("响应非 JSON 对象")
-        reply = _extract_probe_reply(data)
+        with timeout_budget(_PROBE_TIMEOUT_SECONDS, attempt_seconds=_PROBE_TIMEOUT_SECONDS):
+            resp, used_proxy = await _post_with_proxy_fallback(
+                url,
+                {
+                    "json": payload,
+                    "headers": {"Authorization": f"Bearer {api_key}"},
+                    "follow_redirects": False,
+                    "timeout": _PROBE_TIMEOUT_SECONDS,
+                },
+                verify_ssl=verify_ssl,
+                proxy_mode=proxy_mode,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise TypeError("响应非 JSON 对象")
+            reply = _extract_probe_reply(data)
     except httpx.HTTPStatusError as exc:
         elapsed = round((time.perf_counter() - start) * 1000)
         status = exc.response.status_code
@@ -435,7 +553,7 @@ async def probe_connection(
         if hint:
             detail = f"{detail}: {hint}"
         return {"ok": False, "latency_ms": elapsed, "detail": detail}
-    except httpx.TimeoutException:
+    except (httpx.TimeoutException, TimeoutError, LLMTimeoutError):
         elapsed = round((time.perf_counter() - start) * 1000)
         return {"ok": False, "latency_ms": elapsed, "detail": f"连接超时({int(_PROBE_TIMEOUT_SECONDS)}s),请检查接口地址与网络连通性"}
     except httpx.ProxyError:

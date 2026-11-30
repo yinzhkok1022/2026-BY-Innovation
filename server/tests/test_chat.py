@@ -124,3 +124,22 @@ async def test_chat_prompt_includes_media_notes_without_internal_paths():
     assert "1_secret.jpg" not in prompt
     assert "/api/media/" not in prompt
 
+
+async def test_chat_llm_timeout_returns_fallback_within_budget(client, monkeypatch):
+    """对话接口在 LLM 超时时必须在后端预算内返回兜底话术,不触发前端 35s 超时。"""
+    import asyncio
+    from app import chat as chat_mod
+
+    monkeypatch.setattr(chat_mod, "_CHAT_LLM_TOTAL_TIMEOUT", 0.05)
+
+    async def slow_chat_text(messages, mock):
+        await asyncio.sleep(2.0)
+        return "unreachable"
+
+    monkeypatch.setattr(chat_mod, "chat_text", slow_chat_text)
+    monkeypatch.setattr(chat_mod, "settings", Settings(mock_ai=False))
+
+    resp = await client.post("/api/chat", json={"messages": [{"role": "user", "content": "q"}]})
+    assert resp.status_code == 200
+    assert "暂时不可用" in resp.json()["reply"]
+

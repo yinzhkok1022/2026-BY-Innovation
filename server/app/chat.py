@@ -5,14 +5,22 @@
 库外编号一律打码,LLM 服务不可用时返回固定话术而非 500。
 """
 
+import asyncio
 import json
+import logging
 import re
 
 import httpx
 
 from app.config import settings
 from app.data_store import experts_by_booth, get_tech
-from app.llm import LLMError, chat_text
+from app.llm import LLMError, chat_text, timeout_budget
+
+logger = logging.getLogger("app.chat")
+
+# 对话接口前端超时为 35s;后端总预算控制在 25s(单次 16s)内,确保超时时返回友好兜底话术而非前端 AbortError
+_CHAT_LLM_TOTAL_TIMEOUT = 25.0
+_CHAT_LLM_ATTEMPT_TIMEOUT = 16.0
 
 _FACT_BOUNDARY = (
     "你是展会技术导览助手,只能依据给定的技术成果库资料回答参观者的问题;"
@@ -96,7 +104,16 @@ async def chat_reply(messages: list[dict], tech_id: str | None, lib: dict) -> st
         return _mock_reply(tech)
     prompt_messages = [{"role": "system", "content": _system_prompt(tech, experts)}] + messages
     try:
-        reply = await chat_text(prompt_messages, "")
-    except (LLMError, ValueError, httpx.HTTPError):
+        wall_ceiling = max(_CHAT_LLM_TOTAL_TIMEOUT * 1.05, _CHAT_LLM_TOTAL_TIMEOUT + 0.05)
+        with timeout_budget(
+            _CHAT_LLM_TOTAL_TIMEOUT,
+            attempt_seconds=_CHAT_LLM_ATTEMPT_TIMEOUT,
+        ):
+            reply = await asyncio.wait_for(
+                chat_text(prompt_messages, ""),
+                timeout=wall_ceiling,
+            )
+    except (LLMError, TimeoutError, ValueError, httpx.HTTPError) as exc:
+        logger.warning("对话 LLM 调用失败或超时，返回兜底话术 (%s)", type(exc).__name__)
         return _CHAT_FALLBACK_REPLY
     return _sanitize_reply(reply, lib)

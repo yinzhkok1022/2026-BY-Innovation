@@ -66,10 +66,18 @@ test('零打字场景:仅勾选需求标签也可一键匹配,且支持展开其
 })
 
 test('点击动态生成的快捷提问词直接填入并触发智能匹配', async ({ page }) => {
+  // 先勾选一个需求标签,验证点击快捷提问词时会自动清空已选标签避免交叉污染
+  const energyTag = page.locator('.demand-tags__grid .tag-chip', { hasText: '新能源' }).first()
+  await energyTag.click()
+  await expect(energyTag).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.demand-tags__sub')).toContainText('已选 1 项')
+
   const firstChip = page.getByTestId('quick-prompt-chip').first()
   const label = (await firstChip.textContent())?.trim() || ''
   expect(label.length).toBeGreaterThan(0)
   await firstChip.click()
+  await expect(energyTag).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('.demand-tags__sub')).toContainText('可多选')
   await expect(page.getByRole('textbox', { name: '描述你的技术需求' })).toHaveValue(new RegExp(label.replace(/…$/, '')))
   await expect(page.getByRole('heading', { name: /为你找到\s*\d+\s*个最佳合作推荐/ })).toBeVisible()
   await expect(page.getByTestId('match-score').first()).toContainText('%')

@@ -24,10 +24,16 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from app.config import settings
-from app.llm import complete_json
+from app.llm import complete_json, timeout_budget
 from app.runtime_config import effective_vision_connection
 
 logger = logging.getLogger("app.ppt_importer")
+
+# PPT 解析前端超时为 90s;后端视觉+文本回落总预算控制在 75s 内,避免前端先超时中断
+_PPT_LLM_TOTAL_TIMEOUT = 75.0
+_PPT_VISION_TOTAL_TIMEOUT = 55.0
+_PPT_VISION_ATTEMPT_TIMEOUT = 45.0
+_PPT_TEXT_ATTEMPT_TIMEOUT = 18.0
 
 # 页标题或正文首段命中即整页归入该字段
 _KEYWORD_BUCKETS = (
@@ -513,16 +519,25 @@ async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
     if settings.mock_ai:
         return fields, meta, _collect_images(slides)
 
-    if image_count > 0 and vision_configured:
-        vision_fields, captions_by_seq = await _vision_extract_raw(slides, vision_cfg)
-        if vision_fields:
-            meta["mode"] = "vision_llm"
-            return _merge_fields(fields, vision_fields), meta, _collect_images(slides, captions_by_seq)
+    with timeout_budget(_PPT_LLM_TOTAL_TIMEOUT):
+        if image_count > 0 and vision_configured:
+            with timeout_budget(
+                _PPT_VISION_TOTAL_TIMEOUT,
+                attempt_seconds=_PPT_VISION_ATTEMPT_TIMEOUT,
+            ):
+                vision_fields, captions_by_seq = await _vision_extract_raw(slides, vision_cfg)
+            if vision_fields:
+                meta["mode"] = "vision_llm"
+                return _merge_fields(fields, vision_fields), meta, _collect_images(slides, captions_by_seq)
 
-    llm_fields = await llm_extract(slides)
-    if llm_fields:
-        meta["mode"] = "text_llm"
-        return _merge_fields(fields, llm_fields), meta, _collect_images(slides)
+        with timeout_budget(
+            _PPT_LLM_TOTAL_TIMEOUT,
+            attempt_seconds=_PPT_TEXT_ATTEMPT_TIMEOUT,
+        ):
+            llm_fields = await llm_extract(slides)
+        if llm_fields:
+            meta["mode"] = "text_llm"
+            return _merge_fields(fields, llm_fields), meta, _collect_images(slides)
 
     meta["mode"] = "rule_fallback"
     return fields, meta, _collect_images(slides)

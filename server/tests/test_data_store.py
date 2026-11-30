@@ -1,5 +1,7 @@
 """模拟成果库与数据访问层的契约测试。"""
 
+import json
+import os
 import threading
 
 import pytest
@@ -118,3 +120,147 @@ def test_save_concurrent_writes_leave_consistent_library(tmp_path, monkeypatch):
     loaded = load_library()
     assert len(loaded["techs"]) in (30, 60)
     assert not list(tmp_path.glob("*.tmp"))
+
+
+# ---- 进程内 stat 快照缓存 ----
+
+
+def _write_raw_lib(directory, lib):
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in data_store._LIB_FILES:
+        (directory / f"{name}.json").write_text(
+            json.dumps(lib[name], ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+
+def _spy_json_load(monkeypatch):
+    calls = [0]
+    real_json_load = data_store.json.load
+
+    def counting_json_load(fp, *args, **kwargs):
+        calls[0] += 1
+        return real_json_load(fp, *args, **kwargs)
+
+    monkeypatch.setattr(data_store.json, "load", counting_json_load)
+    return calls
+
+
+def test_load_library_hits_cache_without_rereading_disk(tmp_path, monkeypatch):
+    """未改盘时重复调用 load_library 应命中缓存，跳过读盘与 JSON 解析。"""
+    lib = empty_lib()
+    lib["techs"] = [{"id": "T100", "name": "缓存测试技术", "tags": ["AI"]}]
+    _write_raw_lib(tmp_path, lib)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+
+    read_calls = _spy_json_load(monkeypatch)
+
+    first = load_library()
+    assert read_calls[0] == 4
+    assert first["techs"][0]["id"] == "T100"
+
+    second = load_library()
+    third = load_library()
+    assert read_calls[0] == 4
+    assert second == first
+    assert third == first
+
+
+def test_load_library_refreshes_on_external_modification(tmp_path, monkeypatch):
+    """外部修改任一 JSON 文件后，下次 load_library 应立即失效并重载。"""
+    lib = empty_lib()
+    lib["techs"] = [{"id": "T100", "name": "初始版本"}]
+    _write_raw_lib(tmp_path, lib)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+
+    assert load_library()["techs"][0]["name"] == "初始版本"
+
+    updated_techs = [{"id": "T100", "name": "外部改写后的版本", "extra": True}]
+    techs_path = tmp_path / "techs.json"
+    techs_path.write_text(
+        json.dumps(updated_techs, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    stat = techs_path.stat()
+    os.utime(techs_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+
+    reloaded = load_library()
+    assert reloaded["techs"][0]["name"] == "外部改写后的版本"
+
+
+def test_save_library_refreshes_cache_and_isolates_caller_dict(tmp_path, monkeypatch):
+    """save_library 应刷新对应目录缓存，后续 load 无需读盘且不受入参后续修改影响。"""
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+    lib_v1 = empty_lib()
+    lib_v1["techs"] = [{"id": "T001", "name": "V1"}]
+    data_store.save_library(lib_v1)
+
+    read_calls = _spy_json_load(monkeypatch)
+
+    assert load_library()["techs"][0]["name"] == "V1"
+    assert read_calls[0] == 0
+
+    lib_v2 = empty_lib()
+    lib_v2["techs"] = [{"id": "T001", "name": "V2"}]
+    data_store.save_library(lib_v2)
+    # 保存后再就地修改调用方传入的 dict，不应污染缓存
+    lib_v2["techs"][0]["name"] = "MUTATED_AFTER_SAVE"
+
+    loaded_v2 = load_library()
+    assert loaded_v2["techs"][0]["name"] == "V2"
+    assert read_calls[0] == 0
+
+
+def test_load_library_returns_deep_copy_isolated_from_cache(tmp_path, monkeypatch):
+    """就地修改 load_library 返回值不得污染后续调用的缓存快照。"""
+    lib = empty_lib()
+    lib["techs"] = [{"id": "T001", "name": "原始名称", "tags": ["视觉"]}]
+    lib["departments"] = ["智能制造部"]
+    _write_raw_lib(tmp_path, lib)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+
+    mutated = load_library()
+    mutated["techs"][0]["name"] = "被篡改"
+    mutated["techs"][0]["tags"].append("脏标签")
+    mutated["departments"].append("伪造部门")
+
+    clean = load_library()
+    assert clean["techs"][0]["name"] == "原始名称"
+    assert clean["techs"][0]["tags"] == ["视觉"]
+    assert clean["departments"] == ["智能制造部"]
+
+
+def test_load_library_respects_innovation_data_dir_switching(tmp_path, monkeypatch):
+    """切换 INNOVATION_DATA_DIR（含相对路径与恢复默认目录）缓存按解析路径隔离。"""
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    lib_a = empty_lib()
+    lib_a["techs"] = [{"id": "TA", "name": "目录A技术"}]
+    lib_b = empty_lib()
+    lib_b["techs"] = [{"id": "TB", "name": "目录B技术"}]
+    _write_raw_lib(dir_a, lib_a)
+    _write_raw_lib(dir_b, lib_b)
+
+    read_calls = _spy_json_load(monkeypatch)
+
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(dir_a))
+    assert load_library()["techs"][0]["id"] == "TA"
+    assert read_calls[0] == 4
+
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(dir_b))
+    assert load_library()["techs"][0]["id"] == "TB"
+    assert read_calls[0] == 8
+
+    # 相对路径指向同一解析目录，应命中 dir_a 缓存且不触发读盘
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", "dir_a")
+    assert load_library()["techs"][0]["id"] == "TA"
+    assert read_calls[0] == 8
+
+    # 清除环境变量应回落到默认 data/ 目录，不与 dir_a/dir_b 串库
+    monkeypatch.delenv("INNOVATION_DATA_DIR", raising=False)
+    default_techs = json.loads(
+        (data_store._DEFAULT_DIR / "techs.json").read_text(encoding="utf-8")
+    )
+    assert load_library()["techs"] == default_techs
+
