@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { commitImport, downloadTemplate, validateImport } from '../../api/admin'
 import AppIcon from '../../components/AppIcon.vue'
+import { formatZoneLabel } from '../../utils/zonePalette'
 
 const rows = ref([])
 const summary = ref(null)
@@ -94,7 +95,7 @@ function rowClass({ row }) {
       <div class="import-page__template-row">
         <el-button type="primary" @click="onDownloadTemplate">下载模板</el-button>
         <p class="import-page__template-tip">
-          必填列:技术编号、部门、标题、技术领域、技术简介、展台编号;「分部推荐排序」「技术展联系人」两列导入时自动忽略不保存。
+          必填列:技术编号、部门、标题、技术领域、技术简介、展台编号;建议填写「展区」(AI全栈/安全/生态/综合)与「展区分类」(仅AI全栈:辅助研发/基础设施/应用);「分部推荐排序」「技术展联系人」两列导入时自动忽略不保存。
         </p>
       </div>
     </el-card>
@@ -183,6 +184,14 @@ function rowClass({ row }) {
         </el-table-column>
         <el-table-column label="展台" width="80">
           <template #default="{ row }">{{ row.data?.booth_id || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="展区" width="128">
+          <template #default="{ row }">
+            <span v-if="row.data?.zone">
+              {{ formatZoneLabel(row.data.zone, row.data.sub_zone) }}
+            </span>
+            <span v-else>自动归类</span>
+          </template>
         </el-table-column>
         <el-table-column prop="errors" label="问题说明" min-width="240">
           <template #default="{ row }">

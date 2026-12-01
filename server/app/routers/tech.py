@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException
 
 from app.data_store import experts_by_booth, get_booth, get_tech, load_library
+from app.zones import normalize_booth_zone
 
 router = APIRouter()
 
@@ -39,6 +40,10 @@ def tech_detail(tech_id: str):
     if tech is None:
         raise HTTPException(status_code=404, detail="技术成果不存在")
     booth = get_booth(lib, tech["booth_id"])
+    if booth is not None:
+        booth_techs = [t for t in lib["techs"] if t["booth_id"] == booth["id"]]
+        zone, sub_zone = normalize_booth_zone(booth, booth_techs)
+        booth = {**booth, "zone": zone, "sub_zone": sub_zone}
     return {
         "tech": tech,
         "booth": booth,

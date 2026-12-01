@@ -152,9 +152,10 @@ async def test_validate_ppt_rejects_oversized(client, isolated_lib, admin_header
 
 
 async def test_ppt_revalidate_endpoint(client, isolated_lib, admin_headers):
-    """编辑后的卡片提交前必须在服务端重新校验:缺展台编号报错,新展台编号提示自动占位。"""
+    """编辑后的卡片提交前必须在服务端重新校验:缺展台编号报错,新展台编号提示自动占位,AI全栈需填分类。"""
     fields = {"id": "T021", "name": "AI视觉质检", "department": "质量控制部",
-              "field": "人工智能", "summary": "简介", "booth_id": ""}
+              "field": "人工智能", "summary": "简介", "booth_id": "",
+              "zone": "AI全栈", "sub_zone": "应用"}
     r = await client.post("/api/admin/import/ppt/revalidate",
                           json={"fields": fields}, headers=admin_headers)
     assert r.status_code == 200
@@ -177,6 +178,13 @@ async def test_ppt_revalidate_endpoint(client, isolated_lib, admin_headers):
     assert r.json()["row"]["status"] == "ok"
     assert r.json()["row"]["blocking_errors"] == []
     assert r.json()["row"]["warnings"] == []
+
+    # AI全栈未选展区分类应报错拦截
+    fields["sub_zone"] = ""
+    r = await client.post("/api/admin/import/ppt/revalidate",
+                          json={"fields": fields}, headers=admin_headers)
+    assert r.json()["row"]["status"] == "error"
+    assert any("展区分类" in e for e in r.json()["row"]["blocking_errors"])
 
 
 async def test_ppt_commit_flow(client, isolated_lib, admin_headers):
@@ -540,4 +548,48 @@ async def test_ppt_enrich_media_commit_replace_and_clear(client, isolated_lib, a
     clr = await client.post("/api/admin/library/clear", headers=admin_headers)
     assert clr.status_code == 200
     assert not (isolated_lib / "media").exists()
+
+
+async def test_ppt_validate_offloads_extract_and_stage_to_thread(client, isolated_lib, admin_headers, monkeypatch):
+    """PPT 校验应通过 asyncio.to_thread 卸载 extract_slides 与 stage_ppt_images。"""
+    import asyncio
+    from app import ppt_importer
+    from app.routers import admin as admin_router
+
+    called = []
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(func, *args, **kwargs):
+        called.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(ppt_importer.asyncio, "to_thread", spy_to_thread)
+    monkeypatch.setattr(admin_router.asyncio, "to_thread", spy_to_thread)
+
+    content = _build_pptx_with_media([
+        {"title": "AI视觉质检", "texts": ["质量控制部"], "images": [_make_png(400, 300, (10, 80, 160))]},
+    ])
+    r = await upload_ppt(client, content, admin_headers)
+    assert r.status_code == 200
+    assert ppt_importer.extract_slides in called
+    assert admin_router.stage_ppt_images in called
+
+
+async def test_commit_rejects_duplicate_enrich_tech_id_in_same_batch(client, isolated_lib, admin_headers):
+    """同批提交多个 enrich 指向同一 tech id 时直接 400 拒绝，防止后者覆盖前者数据或媒体。"""
+    before = {p.name: p.read_bytes() for p in isolated_lib.glob("*.json")}
+    r = await client.post(
+        "/api/admin/import/commit",
+        json={
+            "rows": [
+                {"row_id": 1, "sheet": "tech", "status": "ok", "mode": "enrich", "data": {"id": "T001", "core_tech": "版本A"}},
+                {"row_id": 2, "sheet": "tech", "status": "ok", "mode": "enrich", "data": {"id": "T001", "core_tech": "版本B"}},
+            ]
+        },
+        headers=admin_headers,
+    )
+    assert r.status_code == 400
+    assert "重复" in r.json()["detail"]
+    after = {p.name: p.read_bytes() for p in isolated_lib.glob("*.json")}
+    assert after == before
 

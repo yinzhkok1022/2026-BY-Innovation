@@ -57,13 +57,132 @@ async def test_chat_rejects_empty_messages(client):
 
 async def test_chat_rejects_overlong_content(client):
     r = await client.post("/api/chat", json={
-        "messages": [{"role": "user", "content": "字" * 1001}]})
+        "messages": [{"role": "user", "content": "字" * 4001}]})
     assert r.status_code == 422
 
 async def test_chat_rejects_malformed_tech_id(client):
+    for bad_id in ["", "   ", "../T001", "A/B", "A\\B", "T001\n", "T001\x00", "T" * 65]:
+        r = await client.post("/api/chat", json={
+            "messages": [{"role": "user", "content": "q"}], "tech_id": bad_id})
+        assert r.status_code == 422, f"expected 422 for tech_id={bad_id!r}"
+
+
+async def test_chat_accepts_non_t3_and_freeform_tech_id(client, tmp_path, monkeypatch):
+    """允许如 '22' 或自由编号的 tech_id,不因旧 ^T\\d{3}$ 正则报 422。"""
+    import shutil
+    from pathlib import Path
+    from app.data_store import load_library, save_library
+
+    src = Path(__file__).parent / "fixtures" / "seed_data"
+    dst = tmp_path / "data"
+    shutil.copytree(src, dst)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(dst))
+
+    lib = load_library()
+    lib["techs"].append({
+        "id": "22",
+        "name": "工业视觉大模型质检平台",
+        "department": "智能制造部",
+        "field": "工业视觉检测",
+        "summary": "端边云协同视觉质检系统。",
+        "booth_id": "A12",
+    })
+    save_library(lib)
+
+    for tid in ("22", "  22  "):
+        r = await client.post("/api/chat", json={
+            "messages": [{"role": "user", "content": "介绍一下"}], "tech_id": tid})
+        assert r.status_code == 200
+        assert "工业视觉大模型质检平台" in r.json()["reply"]
+
+    r_free = await client.post("/api/chat", json={
+        "messages": [{"role": "user", "content": "介绍一下"}], "tech_id": "TECH-2026_01"})
+    assert r_free.status_code == 200
+
+
+async def test_chat_accepts_long_assistant_history_and_caps_dos(client):
+    """assistant 长回复回传多轮历史(<=4000)不得触发 422,超限(>4000)仍保留防 DoS 拦截。"""
+    r_ok = await client.post("/api/chat", json={
+        "messages": [
+            {"role": "user", "content": "请详细介绍这项技术"},
+            {"role": "assistant", "content": "答" * 3800},
+            {"role": "user", "content": "还有哪些案例?"},
+        ],
+        "tech_id": "T001",
+    })
+    assert r_ok.status_code == 200
+
+    r_max = await client.post("/api/chat", json={
+        "messages": [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "答" * 4000},
+        ],
+    })
+    assert r_max.status_code == 200
+
+    r_dos = await client.post("/api/chat", json={
+        "messages": [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "答" * 4001},
+        ],
+    })
+    assert r_dos.status_code == 422
+
+
+async def test_real_chat_handles_none_empty_and_think_reply(client, monkeypatch):
+    """推理模型返回 None/空串/仅思考块或异常时平滑兜底;带 <think> 的正文自动剥离并保留打码。"""
+    from app import chat as chat_mod
+
+    monkeypatch.setattr(chat_mod, "settings", Settings(mock_ai=False))
+
+    for bad_reply in (None, "", "   \n", "<think>仅思考未输出</think>", 123):
+        async def fake_bad(messages, mock, _val=bad_reply):
+            return _val
+
+        monkeypatch.setattr(chat_mod, "chat_text", fake_bad)
+        r = await client.post("/api/chat", json={"messages": [{"role": "user", "content": "q"}]})
+        assert r.status_code == 200
+        assert "暂时不可用" in r.json()["reply"]
+
+    async def fake_think(messages, mock):
+        return "<think>内部推导 B99</think>\n推荐看 A12 展台的 T001，而非 B99"
+
+    monkeypatch.setattr(chat_mod, "chat_text", fake_think)
     r = await client.post("/api/chat", json={
-        "messages": [{"role": "user", "content": "q"}], "tech_id": "X99"})
-    assert r.status_code == 422
+        "messages": [{"role": "user", "content": "q"}], "tech_id": "T001"})
+    assert r.status_code == 200
+    reply = r.json()["reply"]
+    assert "内部推导" not in reply and "<think>" not in reply
+    assert "A12" in reply and "T001" in reply
+    assert "B99" not in reply and "[已屏蔽]" in reply
+
+
+async def test_real_chat_end_to_end_reasoning_model_none_content(client, monkeypatch):
+    """真实链路下推理模型返回 content=None + reasoning_content 时返回兜底话术而非 500。"""
+    import httpx
+    from app import chat as chat_mod, llm as llm_mod
+
+    cfg = Settings(
+        mock_ai=False,
+        llm_base_url="https://api.example.com/v1",
+        llm_api_key="sk-test",
+        llm_model="glm-5.3-flash",
+    )
+    monkeypatch.setattr(chat_mod, "settings", cfg)
+    monkeypatch.setattr(llm_mod, "settings", cfg)
+    req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+
+    class FakeClient:
+        async def post(self, url, **kwargs):
+            return httpx.Response(200, request=req, json={
+                "choices": [{"message": {"content": None, "reasoning_content": "先分析一下..."}}],
+            })
+
+    monkeypatch.setattr(llm_mod, "_get_client", lambda: FakeClient())
+    r = await client.post("/api/chat", json={
+        "messages": [{"role": "user", "content": "介绍一下"}], "tech_id": "T001"})
+    assert r.status_code == 200
+    assert "暂时不可用" in r.json()["reply"]
 
 
 async def test_chat_handles_excel_imported_tech_fields():

@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse
 
 from app.data_store import experts_by_booth, hot_tags, load_library, quick_prompts
 from app.media_store import resolve_tech_media
+from app.zones import normalize_booth_zone
 
 router = APIRouter()
 
@@ -29,10 +30,16 @@ def list_booths():
     lib = load_library()
     result = []
     for booth in lib["booths"]:
+        booth_techs = [
+            tech for tech in lib["techs"] if tech["booth_id"] == booth["id"]
+        ]
+        zone, sub_zone = normalize_booth_zone(booth, booth_techs)
         item = dict(booth)
+        item["zone"] = zone
+        item["sub_zone"] = sub_zone
         item["techs"] = [
             {"id": tech["id"], "name": tech["name"]}
-            for tech in lib["techs"] if tech["booth_id"] == booth["id"]
+            for tech in booth_techs
         ]
         item["experts"] = [
             {"id": expert["id"], "name": expert["name"], "title": expert["title"]}

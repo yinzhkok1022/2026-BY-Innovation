@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { commitImport, revalidatePptCard, validatePpt } from '../../api/admin'
 import { fetchBooths, fetchTechs } from '../../api'
 import AppIcon from '../../components/AppIcon.vue'
+import { AI_STACK_SUB_ZONES, AI_STACK_ZONE, MAIN_ZONES } from '../../utils/zonePalette'
 
 // 与 importer.py REQUIRED['tech'] 一致的必填字段(中文提示名)
 const REQUIRED_FIELDS = [
@@ -20,9 +21,12 @@ const PPT_DETAIL_KEYS = ['core_tech', 'scenarios', 'advantages', 'cases']
 const cards = ref([])
 const booths = ref([])
 const techs = ref([])
-const uploading = ref(false)
+const uploadingCount = ref(0)
+const uploading = computed(() => uploadingCount.value > 0)
 const committing = ref(false)
 const commitResult = ref(null)
+let uploadQueue = Promise.resolve()
+let unmounted = false
 
 const techById = computed(() => Object.fromEntries(techs.value.map((t) => [t.id, t])))
 const validCards = computed(() => cards.value.filter(cardValid))
@@ -54,13 +58,18 @@ function cardErrors(card) {
     if (missing.length) {
       localErrors.push(`必填字段缺失: ${missing.join('、')}`)
     }
+    if (card.fields.zone === AI_STACK_ZONE && !String(card.fields.sub_zone || '').trim()) {
+      localErrors.push(`展区为「${AI_STACK_ZONE}」时必须选择展区分类（${AI_STACK_SUB_ZONES.join(' / ')}）`)
+    }
   }
 
   if (id && cards.value.filter((c) => String(c.fields.id || '').trim() === id).length > 1) {
     localErrors.push(`编号「${id}」与本批次其他卡片重复`)
   }
+  const isAiSubZoneMissingError = (msg) =>
+    msg.startsWith(`展区为「${AI_STACK_ZONE}」时必须`) && msg.includes('展区分类')
   const serverBlocking = (card.serverErrors || []).filter(
-    (msg) => !msg.startsWith('必填字段缺失'),
+    (msg) => !msg.startsWith('必填字段缺失') && !isAiSubZoneMissingError(msg),
   )
   return [...new Set([...localErrors, ...serverBlocking])]
 }
@@ -133,6 +142,7 @@ function onModeChange(card, newMode) {
   } else {
     const prevTargetId = card.targetTechId
     card.fields = { ...card.pptFields }
+    card.zoneManuallyEdited = false
     if (prevTargetId && card.fields.id === prevTargetId) {
       card.fields.id = ''
     }
@@ -159,46 +169,55 @@ function showPptDraft(card, key) {
   return draft !== String(card.fields?.[key] || '').trim()
 }
 
-async function doUpload({ file }) {
-  uploading.value = true
+function doUpload({ file }) {
+  uploadingCount.value += 1
   commitResult.value = null
-  try {
-    const result = await validatePpt(file)
-    const match = result.match || null
-    const hasMatchInLib = Boolean(match && techById.value[match.tech_id])
-    const initialMode = match ? 'enrich' : 'create'
-    const pptFields = { ...result.fields }
-    const images = (result.images || []).map((img) => ({
-      ...img,
-      selected: true,
-    }))
-    const card = {
-      fileName: file.name,
-      mode: initialMode,
-      targetTechId: match?.tech_id || '',
-      match,
-      pptFields,
-      fields: { ...pptFields },
-      images,
-      keepExistingMedia: images.length === 0,
-      serverErrors: [],
-      serverWarnings: [],
-      meta: result.meta || null,
-      _timer: null,
-      _seq: 0,
+  const task = uploadQueue.then(async () => {
+    try {
+      if (unmounted) return
+      const result = await validatePpt(file)
+      if (unmounted) return
+      const match = result.match || null
+      const hasMatchInLib = Boolean(match && techById.value[match.tech_id])
+      const initialMode = match ? 'enrich' : 'create'
+      const pptFields = { ...result.fields }
+      const images = (result.images || []).map((img) => ({
+        ...img,
+        selected: true,
+      }))
+      const card = {
+        fileName: file.name,
+        mode: initialMode,
+        targetTechId: match?.tech_id || '',
+        match,
+        pptFields,
+        fields: { ...pptFields },
+        zoneManuallyEdited: false,
+        images,
+        keepExistingMedia: images.length === 0,
+        serverErrors: [],
+        serverWarnings: [],
+        meta: result.meta || null,
+        _timer: null,
+        _seq: 0,
+      }
+      if (initialMode === 'enrich' && hasMatchInLib) {
+        applyTargetTech(card, match.tech_id)
+      } else if (initialMode === 'enrich' && match) {
+        card.fields.id = match.tech_id
+      }
+      applyServerValidation(card, result.row)
+      cards.value.push(card)
+    } catch (err) {
+      if (!unmounted) {
+        ElMessage.error(`${file.name}: ${err.message || '解析失败'}`)
+      }
+    } finally {
+      uploadingCount.value = Math.max(0, uploadingCount.value - 1)
     }
-    if (initialMode === 'enrich' && hasMatchInLib) {
-      applyTargetTech(card, match.tech_id)
-    } else if (initialMode === 'enrich' && match) {
-      card.fields.id = match.tech_id
-    }
-    applyServerValidation(card, result.row)
-    cards.value.push(card)
-  } catch (err) {
-    ElMessage.error(`${file.name}: ${err.message || '解析失败'}`)
-  } finally {
-    uploading.value = false
-  }
+  })
+  uploadQueue = task.catch(() => {})
+  return task
 }
 
 function visionBadge(meta) {
@@ -220,8 +239,32 @@ function queryBooths(query, cb) {
   const q = String(query || '').trim().toLowerCase()
   const items = booths.value
     .filter((b) => !q || b.id.toLowerCase().includes(q) || (b.name || '').toLowerCase().includes(q))
-    .map((b) => ({ value: b.id, name: b.name }))
+    .map((b) => ({ value: b.id, name: b.name, zone: b.zone, sub_zone: b.sub_zone }))
   cb(items)
+}
+
+function onBoothSelect(card, item) {
+  if (item?.zone && (!card.zoneManuallyEdited || !card.fields.zone)) {
+    card.fields.zone = item.zone
+    card.fields.sub_zone = item.zone === AI_STACK_ZONE ? (item.sub_zone || '') : ''
+    card.zoneManuallyEdited = false
+  }
+  onCardEdit(card)
+}
+
+function onZoneChange(card) {
+  if (card.fields.zone !== AI_STACK_ZONE) {
+    card.fields.sub_zone = ''
+  }
+  card.zoneManuallyEdited = Boolean(card.fields.zone)
+  onCardEdit(card)
+}
+
+function onSubZoneChange(card) {
+  if (card.fields.sub_zone) {
+    card.zoneManuallyEdited = true
+  }
+  onCardEdit(card)
 }
 
 function removeCard(index) {
@@ -288,12 +331,17 @@ async function onCommit() {
 }
 
 onMounted(async () => {
-  const [boothList, techList] = await Promise.all([fetchBooths(), fetchTechs()])
-  booths.value = boothList
-  techs.value = techList
+  try {
+    const [boothList, techList] = await Promise.all([fetchBooths(), fetchTechs()])
+    booths.value = boothList
+    techs.value = techList
+  } catch (err) {
+    ElMessage.error(err?.message || '展台与成果列表加载失败，请稍后重试')
+  }
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   for (const card of cards.value) {
     cancelCardRevalidate(card)
   }
@@ -324,7 +372,7 @@ onBeforeUnmount(() => {
           <AppIcon name="file" :size="36" />
         </div>
         <div class="el-upload__text">
-          拖拽文件到此处,或<em>点击选择 .pptx 文件</em>({{ uploading ? '解析中…' : '自动匹配已有成果并提取图示' }})
+          拖拽文件到此处,或<em>点击选择 .pptx 文件</em>({{ uploading ? (uploadingCount > 1 ? `解析中（队列剩余 ${uploadingCount} 个）…` : '解析中…') : '自动匹配已有成果并提取图示' }})
         </div>
       </el-upload>
     </el-card>
@@ -439,7 +487,7 @@ onBeforeUnmount(() => {
                 class="ppt-card__booth"
                 clearable
                 @update:model-value="onCardEdit(card)"
-                @select="onCardEdit(card)"
+                @select="(item) => onBoothSelect(card, item)"
               >
                 <template #default="{ item }">
                   <span>{{ item.value }} · {{ item.name }}</span>
@@ -452,6 +500,29 @@ onBeforeUnmount(() => {
                 placeholder="选填,可自动收录为展台专家"
                 @update:model-value="onCardEdit(card)"
               />
+            </el-form-item>
+            <el-form-item label="所属展区">
+              <el-select
+                v-model="card.fields.zone"
+                placeholder="选择展区（留空自动归类）"
+                clearable
+                class="ppt-card__booth"
+                @change="onZoneChange(card)"
+              >
+                <el-option v-for="z in MAIN_ZONES" :key="z" :label="z" :value="z" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="展区分类">
+              <el-select
+                v-model="card.fields.sub_zone"
+                :disabled="card.fields.zone !== AI_STACK_ZONE"
+                :placeholder="card.fields.zone === AI_STACK_ZONE ? '请选择 AI全栈分类' : '仅 AI全栈需选分类'"
+                clearable
+                class="ppt-card__booth"
+                @change="onSubZoneChange(card)"
+              >
+                <el-option v-for="sz in AI_STACK_SUB_ZONES" :key="sz" :label="sz" :value="sz" />
+              </el-select>
             </el-form-item>
           </div>
 

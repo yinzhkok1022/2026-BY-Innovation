@@ -13,6 +13,8 @@ async def test_booths_api_includes_techs_and_experts(client):
     for booth in body:
         assert isinstance(booth["techs"], list)
         assert isinstance(booth["experts"], list)
+        assert booth["zone"] in {"AI全栈", "安全", "生态", "综合"}
+        assert "sub_zone" in booth
         for tech in booth["techs"]:
             assert set(tech.keys()) == {"id", "name"}
 

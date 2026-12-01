@@ -183,6 +183,8 @@ function resetKiosk() {
   matchMode.value = ''
   activeDetailTechId.value = ''
   exploreOpen.value = false
+  chat.closePanel()
+  chat.resetConversation()
 }
 
 function openDetail(techId) {

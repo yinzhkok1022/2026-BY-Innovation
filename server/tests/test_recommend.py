@@ -636,5 +636,100 @@ async def test_recommend_exposes_match_mode_and_card_source(client, monkeypatch)
     assert r_none["match_mode"] == "none"
 
 
+def test_score_tech_case_insensitive_for_tags_and_name():
+    """_score_tech 对 tech.tags 与 tech.name 的命中判定必须大小写无关。"""
+    from app.recommend import _score_tech
+
+    tech = {
+        "id": "T050",
+        "name": "AI视觉质检",
+        "field": "智能制造",
+        "tags": ["RAG", "AI"],
+        "summary": "产线缺陷识别",
+    }
+    assert _score_tech("ai视觉质检", tech) == _score_tech("AI视觉质检", tech)
+    assert _score_tech("rag 检索方案", tech) == _score_tech("RAG 检索方案", tech)
+    # 确认小写 query 真正拿到了 name (+4) 和 tag (+3) 的加分
+    tech_no_tag = {**tech, "tags": []}
+    assert _score_tech("rag 检索", tech) >= _score_tech("rag 检索", tech_no_tag) + 3
+    tech_other_name = {**tech, "name": "其他系统", "tags": []}
+    assert _score_tech("ai视觉质检", tech_no_tag) > _score_tech("ai视觉质检", tech_other_name)
+
+
+async def test_recommend_degrades_on_reasoning_model_none_content(client, monkeypatch):
+    """推理模型返回 content=None 时,推荐接口平滑降级为粗排结果而非 500。"""
+    import httpx
+    from app import llm as llm_mod, recommend as rec_mod
+
+    cfg = Settings(
+        mock_ai=False,
+        llm_base_url="https://api.example.com/v1",
+        llm_api_key="sk-x",
+        llm_model="glm-5.3-flash",
+    )
+    monkeypatch.setattr(rec_mod, "settings", cfg)
+    monkeypatch.setattr(llm_mod, "settings", cfg)
+    req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+
+    class FakeClient:
+        async def post(self, url, **kwargs):
+            return httpx.Response(200, request=req, json={
+                "choices": [{"message": {"content": None, "reasoning_content": "thinking..."}}],
+            })
+
+    monkeypatch.setattr(llm_mod, "_get_client", lambda: FakeClient())
+    resp = await client.post("/api/recommend", json={"query": "机器人"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["match_mode"] == "coarse_fallback"
+    assert 1 <= len(body["cards"]) <= 3
+
+
+async def test_recommend_degrades_on_non_dict_or_unexpected_llm_response(client, monkeypatch):
+    """complete_json 返回非 dict 或抛 AttributeError/TypeError 时必须平滑降级而不 500。"""
+    from app import recommend as rec_mod
+
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+
+    for bad in (None, ["T001"], "raw text"):
+        async def fake_non_dict(system, user, mock, _val=bad):
+            return _val
+
+        monkeypatch.setattr(rec_mod, "complete_json", fake_non_dict)
+        resp = await client.post("/api/recommend", json={"query": "机器人"})
+        assert resp.status_code == 200
+        assert resp.json()["match_mode"] == "coarse_fallback"
+        assert len(resp.json()["cards"]) >= 1
+
+    async def fake_attr_err(system, user, mock):
+        raise AttributeError("'NoneType' object has no attribute 'strip'")
+
+    monkeypatch.setattr(rec_mod, "complete_json", fake_attr_err)
+    resp = await client.post("/api/recommend", json={"query": "机器人"})
+    assert resp.status_code == 200
+    assert resp.json()["match_mode"] == "coarse_fallback"
+
+
+async def test_recommend_handles_non_finite_scores_and_whitespace_reason(client, monkeypatch):
+    """LLM 返回 nan/inf 分数或空白理由时不抛异常,分别回退粗排分与兜底理由。"""
+    from app import recommend as rec_mod
+
+    async def fake(system, user, mock):
+        return {
+            "tech_ids": ["T001", "T017"],
+            "scores": {"T001": float("inf"), "T017": "nan"},
+            "reasons": {"T001": "   ", "T017": "协作机器人方案"},
+        }
+
+    monkeypatch.setattr(rec_mod, "complete_json", fake)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False))
+    resp = await client.post("/api/recommend", json={"query": "机器人", "tags": ["机器人"]})
+    assert resp.status_code == 200
+    cards = resp.json()["cards"]
+    assert len(cards) == 2
+    assert all(60 <= c["match_score"] <= 98 for c in cards)
+    assert cards[0]["reason"].strip() != ""
+
+
 
 

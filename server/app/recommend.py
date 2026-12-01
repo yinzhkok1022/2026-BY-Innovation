@@ -8,6 +8,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 
 import httpx
@@ -132,8 +133,12 @@ def _score_tech(query: str, tech: dict, selected_tags: list[str] | None = None) 
 
     score = 0
     if q:
-        score += sum(3 for tag in tech_tags if tag and tag in q)
-        if tech.get("name") and tech["name"] in q:
+        score += sum(
+            3 for tag in tech_tags
+            if isinstance(tag, str) and tag.strip() and tag.strip().lower() in q_lower
+        )
+        name = tech.get("name")
+        if isinstance(name, str) and name.strip() and name.strip().lower() in q_lower:
             score += 4
         if q_lower in text:
             score += 2
@@ -194,13 +199,18 @@ def _parse_llm_score(scores: dict, tid: str) -> int | None:
     if isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
+        if not math.isfinite(raw):
+            return None
         return max(0, min(100, round(raw)))
     if isinstance(raw, str):
         cleaned = raw.strip().rstrip("%").strip()
         try:
-            return max(0, min(100, round(float(cleaned))))
+            val = float(cleaned)
         except ValueError:
             return None
+        if not math.isfinite(val):
+            return None
+        return max(0, min(100, round(val)))
     return None
 
 
@@ -458,7 +468,9 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
                 ),
                 timeout=wall_ceiling,
             )
-    except (LLMError, TimeoutError, ValueError, httpx.HTTPError) as exc:
+            if not isinstance(result, dict):
+                raise LLMError("LLM 返回的不是 JSON 对象")
+    except (LLMError, TimeoutError, ValueError, TypeError, AttributeError, httpx.HTTPError) as exc:
         # 网关抖动/超时/畸形响应时:有粗排命中则返回粗排 top3,纯语义兜底无字面命中时不硬凑无关结果
         logger.warning("推荐 LLM 精选降级 (%s, coarse=%d)", type(exc).__name__, len(coarse_candidates))
         if not coarse_candidates:
@@ -521,4 +533,7 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
 
 def _reason_text(reasons: dict, tid: str) -> str | None:
     reason = reasons.get(tid)
-    return reason if isinstance(reason, str) else None
+    if not isinstance(reason, str):
+        return None
+    cleaned = reason.strip()
+    return cleaned or None

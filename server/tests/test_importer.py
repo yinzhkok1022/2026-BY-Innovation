@@ -49,6 +49,8 @@ def make_tech_row(**overrides):
         "合作方式": "跨部门联合试点",
         "技术展联系人": "赵助理",
         "展台编号": "A12",
+        "展区": "AI全栈",
+        "展区分类": "应用",
     }
     values.update(overrides)
     return [values[h] for h in HEADERS["tech"]]
@@ -75,7 +77,9 @@ async def test_template_has_verbatim_headers_and_example(client, admin_headers):
     assert tech_example[1] == "智能制造部"
     assert tech_example[2] == "张老师"
     assert tech_example[3] == "自适应协作机器人系统"
-    assert tech_example[-1] == "A12"
+    assert tech_example[-3] == "A12"
+    assert tech_example[-2] == "AI全栈"
+    assert tech_example[-1] == "应用"
 
 
 async def test_parse_and_commit_ignore_dropped_columns(client, isolated_lib, admin_headers):
@@ -326,6 +330,8 @@ def make_commit_data(**overrides):
         "tech_demands": "测试技术诉求",
         "cooperation_mode": "测试合作方式",
         "booth_id": "A12",
+        "zone": "AI全栈",
+        "sub_zone": "应用",
     }
     data.update(overrides)
     return data
@@ -456,3 +462,152 @@ async def test_commit_rejects_over_500_rows(client, admin_headers):
     r = await client.post("/api/admin/import/commit", json={"rows": rows},
                           headers=admin_headers)
     assert r.status_code == 422
+
+
+async def test_validate_and_commit_zone_rules(client, isolated_lib, admin_headers):
+    """四大展区 + AI全栈三分类校验、旧表兼容兜底、非 AI全栈忽略分类、同展台冲突首条优先。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T031", 展台编号="Z01", 展区="不存在展区", 展区分类=""),
+        make_tech_row(技术编号="T032", 展台编号="Z02", 展区="AI全栈", 展区分类=""),
+        make_tech_row(技术编号="T033", 展台编号="Z03", 展区="AI全栈", 展区分类="非法分类"),
+        make_tech_row(技术编号="T034", 展台编号="Z04", 展区="安全", 展区分类="应用"),
+        make_tech_row(技术编号="T035", 展台编号="Z05", 展区="生态", 展区分类=""),
+        make_tech_row(技术编号="T036", 展台编号="Z05", 展区="综合", 展区分类=""),
+        make_tech_row(技术编号="T037", 展台编号="Z06", 部门="新材料研究院", 标题="未知实验装置", 技术领域="材料", 展区="", 展区分类=""),
+    ])
+    val_resp = await upload(client, content, headers=admin_headers)
+    assert val_resp.status_code == 200
+    body = val_resp.json()
+    assert [r["status"] for r in body["rows"]] == [
+        "error", "error", "error", "warning", "warning", "warning", "warning",
+    ]
+    assert "无效" in ";".join(body["rows"][0]["blocking_errors"])
+    assert "必须填写" in ";".join(body["rows"][1]["blocking_errors"])
+    assert "无效" in ";".join(body["rows"][2]["blocking_errors"])
+    assert "自动忽略" in ";".join(body["rows"][3]["warnings"])
+    assert "沿用首个" in ";".join(body["rows"][5]["warnings"])
+    assert "自动归类" in ";".join(body["rows"][6]["warnings"])
+
+    # 篡改后直接 commit 必须被服务端 check_commit_row 拦截
+    bad_commit = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": make_commit_data(id="T032", booth_id="Z02", zone="AI全栈", sub_zone="")},
+    ]), headers=admin_headers)
+    assert bad_commit.status_code == 400
+    assert "展区分类" in bad_commit.json()["detail"]
+
+    ok_rows = [r for r in body["rows"] if r["status"] != "error"]
+    commit_resp = await client.post("/api/admin/import/commit", json={"rows": ok_rows}, headers=admin_headers)
+    assert commit_resp.status_code == 200, commit_resp.text
+
+    booths = {b["id"]: b for b in load_library()["booths"]}
+    assert (booths["Z04"]["zone"], booths["Z04"]["sub_zone"]) == ("安全", "")
+    assert (booths["Z05"]["zone"], booths["Z05"]["sub_zone"]) == ("生态", "")
+    assert (booths["Z06"]["zone"], booths["Z06"]["sub_zone"]) == ("综合", "")
+    # 展区信息保存在 booths.json，不冗余写入 techs.json
+    t034 = get_tech(load_library(), "T034")
+    assert "zone" not in t034 and "sub_zone" not in t034
+
+
+async def test_explicit_zone_overrides_prior_inferred_zone_in_same_batch(client, isolated_lib, admin_headers):
+    """同展台第 1 行未填展区（兜底猜测），第 2 行显式填展区时，必须以显式展区为准而非被前面猜测反压。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(
+            技术编号="T041", 展台编号="Z10", 部门="新材料研究院",
+            标题="未知实验装置A", 技术领域="材料", 展区="", 展区分类="",
+        ),
+        make_tech_row(
+            技术编号="T042", 展台编号="Z10", 展区="安全", 展区分类="",
+        ),
+        make_tech_row(
+            技术编号="T043", 展台编号="Z10", 展区="", 展区分类="",
+        ),
+        make_tech_row(
+            技术编号="T044", 展台编号="Z10", 展区="生态", 展区分类="",
+        ),
+    ])
+    val_resp = await upload(client, content, headers=admin_headers)
+    assert val_resp.status_code == 200
+    rows = val_resp.json()["rows"]
+    assert all(r["status"] != "error" for r in rows)
+    # 第 2 行显式填“安全”不得被第 1 行隐式推断“综合”误判冲突
+    assert not any("沿用首个" in w for w in rows[1]["warnings"])
+    # 第 3 行未填展区应沿用第 2 行的显式“安全”
+    assert any("安全" in w for w in rows[2]["warnings"])
+    # 第 4 行与第 2 行显式展区冲突，应提示沿用首个“安全”
+    assert any("沿用首个" in w and "安全" in w for w in rows[3]["warnings"])
+
+    commit_resp = await client.post("/api/admin/import/commit", json={"rows": rows}, headers=admin_headers)
+    assert commit_resp.status_code == 200, commit_resp.text
+    booths = {b["id"]: b for b in load_library()["booths"]}
+    assert (booths["Z10"]["zone"], booths["Z10"]["sub_zone"]) == ("安全", "")
+
+
+async def test_error_row_does_not_pollute_batch_booth_zones(client, isolated_lib, admin_headers):
+    """存在 blocking errors 的行不得写入 batch_booth_zones，避免污染后续同展台合法行。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T051", 标题=None, 展台编号="Z11", 展区="安全", 展区分类=""),
+        make_tech_row(技术编号="T052", 展台编号="Z11", 展区="生态", 展区分类=""),
+        make_tech_row(
+            技术编号="T053", 标题=None, 展台编号="Z12",
+            部门="能源技术部", 技术领域="新能源", 展区="", 展区分类="",
+        ),
+        make_tech_row(
+            技术编号="T054", 展台编号="Z12",
+            部门="新材料研究院", 标题="未知实验装置B", 技术领域="材料", 展区="", 展区分类="",
+        ),
+    ])
+    val_resp = await upload(client, content, headers=admin_headers)
+    assert val_resp.status_code == 200
+    rows = val_resp.json()["rows"]
+    assert [r["status"] for r in rows] == ["error", "warning", "error", "warning"]
+    # Z11 第 2 行不应被第 1 行 error 污染而报冲突
+    assert not any("沿用首个" in w for w in rows[1]["warnings"])
+    # Z12 第 4 行不应沿用第 3 行 error 的推断“生态”，应按自身归类为“综合”
+    assert any("自动归类" in w and "综合" in w for w in rows[3]["warnings"])
+
+
+async def test_validate_warns_existing_booth_zone_change(client, isolated_lib, admin_headers):
+    """显式填写展区与已有展台规范化展区不一致时，应给出改区 warning；一致时无 warning。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T061", 展台编号="A12", 展区="AI全栈", 展区分类="应用"),
+        make_tech_row(技术编号="T062", 展台编号="B03", 展区="安全", 展区分类=""),
+    ])
+    val_resp = await upload(client, content, headers=admin_headers)
+    assert val_resp.status_code == 200
+    rows = val_resp.json()["rows"]
+    assert rows[0]["status"] == "ok"
+    assert rows[0]["warnings"] == []
+    assert rows[1]["status"] == "warning"
+    assert any("AI全栈 · 应用" in w and "安全" in w and "变更" in w for w in rows[1]["warnings"])
+
+
+async def test_commit_rejects_duplicate_tech_ids_in_same_batch(client, isolated_lib, admin_headers):
+    """同批提交出现重复技术编号时，服务端直接 400 拒绝且不落库。"""
+    before = library_snapshot(isolated_lib)
+    r = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": make_commit_data(id="T071", name="第一版")},
+        {"sheet": "tech", "data": make_commit_data(id=" T071 ", name="第二版覆盖")},
+    ]), headers=admin_headers)
+    assert r.status_code == 400
+    assert "重复" in r.json()["detail"]
+    assert library_snapshot(isolated_lib) == before
+
+
+async def test_import_validate_offloads_parse_workbook_to_thread(client, admin_headers, monkeypatch):
+    """Excel 校验应通过 asyncio.to_thread 卸载同步 parse_workbook，避免阻塞事件循环。"""
+    import asyncio
+    from app.routers import admin as admin_router
+
+    called = []
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(func, *args, **kwargs):
+        called.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(admin_router.asyncio, "to_thread", spy_to_thread)
+    content = build_workbook(tech_rows=[make_tech_row()])
+    r = await upload(client, content, headers=admin_headers)
+    assert r.status_code == 200
+    assert admin_router.parse_workbook in called
+

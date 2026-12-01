@@ -1,5 +1,6 @@
 """管理后台接口:模板下载、导入校验、导入合并。"""
 
+import asyncio
 import logging
 from typing import Literal
 
@@ -168,7 +169,7 @@ def download_template():
 async def import_validate(file: UploadFile = File(...)):
     content = await _read_upload(file, ".xlsx")
     try:
-        parsed = parse_workbook(content)
+        parsed = await asyncio.to_thread(parse_workbook, content)
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合模板"返回
         logger.warning("Excel 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="文件解析失败,请使用下载的标准模板上传") from exc
@@ -191,7 +192,7 @@ async def import_ppt_validate(file: UploadFile = File(...)):
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合"返回
         logger.warning("PPT 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 文件") from exc
-    staged_images = stage_ppt_images(images)
+    staged_images = await asyncio.to_thread(stage_ppt_images, images)
     probe_fields = dict(fields)
     if match:
         probe_fields["id"] = match["tech_id"]
@@ -227,18 +228,25 @@ def import_commit(body: CommitRequest):
     """
     lib = load_library()
     tech_by_id = {t["id"]: t for t in lib["techs"]}
+    seen_ids: set[str] = set()
     rejected: list[str] = []
     cleaned_rows = []
     for row in body.rows:
         data = clean_commit_data(row.sheet, row.data)
+        record_id = (data.get("id") or "").strip()
         errors = check_commit_row(lib, row.sheet, data, mode=row.mode)
+        if record_id:
+            if record_id in seen_ids:
+                errors.append(f"编号「{record_id}」与本批次数据重复")
+            else:
+                seen_ids.add(record_id)
         media_payload = [m.model_dump() for m in row.media] if row.media is not None else None
         if media_payload is not None and not errors:
-            existing = tech_by_id.get((data.get("id") or "").strip())
+            existing = tech_by_id.get(record_id)
             errors.extend(
                 validate_staged_media_items(
                     media_payload,
-                    data.get("id") or "",
+                    record_id,
                     (existing or {}).get("media") or [],
                 )
             )

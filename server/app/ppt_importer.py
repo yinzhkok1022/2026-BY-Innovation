@@ -10,6 +10,7 @@
 3. LLM 输出仅作表单预填值,管理员确认后才入库;展台编号/技术编号永不自动生成。
 """
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -48,6 +49,7 @@ _KEYWORD_BUCKETS = (
 TECH_FIELDS = (
     "id", "name", "department", "field", "summary", "core_tech",
     "problems", "scenarios", "advantages", "cases", "booth_id",
+    "zone", "sub_zone",
     "contributor", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
 )
 
@@ -290,6 +292,8 @@ def _normalize_llm_fields(result: dict) -> dict | None:
     fields = {key: str(result.get(key) or "") for key in TECH_FIELDS}
     fields["booth_id"] = ""  # 展台编号永不自动生成
     fields["id"] = ""  # 技术编号由管理员分配
+    fields["zone"] = ""  # 展区与分类由管理员确认
+    fields["sub_zone"] = ""
     return fields
 
 
@@ -504,7 +508,7 @@ def match_existing_tech(
 
 
 async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
-    slides = extract_slides(content)
+    slides = await asyncio.to_thread(extract_slides, content)
     fields = rule_extract(slides)
     image_count = sum(len(s.get("images") or []) for s in slides)
     vision_cfg = effective_vision_connection()

@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
+import ExpoFloorMap from './ExpoFloorMap.vue'
 import { domainVisual } from '../utils/matchQuery'
-import { zonesFrom, zoneColor as paletteZoneColor } from '../utils/zonePalette'
+import { formatZoneLabel, zoneColor as paletteZoneColor } from '../utils/zonePalette'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -55,14 +56,10 @@ const filteredTechs = computed(() =>
   props.techs.filter((t) => !selectedDepartment.value || t.department === selectedDepartment.value),
 )
 
-const validBooths = computed(() =>
-  props.booths.filter((b) => [b.x, b.y, b.w, b.h].every((v) => Number.isFinite(v))),
-)
-const zones = computed(() => zonesFrom(validBooths.value))
 const selectedBooth = computed(() => props.booths.find((b) => b.id === selectedBoothId.value) || null)
 
-function zoneColor(zone) {
-  return paletteZoneColor(validBooths.value, zone)
+function zoneColor(zone, subZone = '') {
+  return paletteZoneColor(props.booths, zone, subZone)
 }
 </script>
 
@@ -166,66 +163,27 @@ function zoneColor(zone) {
 
         <!-- Tab 2: 展馆展台平面图 -->
         <div v-else class="explore-body explore-body--map kiosk-scroll">
-          <div class="map-legend">
-            <span v-for="item in zones" :key="item.zone" class="map-legend__item">
-              <span class="map-legend__dot" :style="{ background: item.color }" />
-              {{ item.zone }}
-            </span>
-          </div>
-
           <div class="explore-map-layout">
             <div class="explore-map-canvas">
-              <svg viewBox="0 0 100 60" class="explore-map-svg" role="img" aria-label="展馆平面图">
-                <defs>
-                  <pattern id="kioskFloorGrid" width="5" height="5" patternUnits="userSpaceOnUse">
-                    <path d="M 5 0 L 0 0 0 5" fill="none" stroke="rgba(56,189,248,0.16)" stroke-width="0.24" />
-                  </pattern>
-                </defs>
-                <rect x="0" y="0" width="100" height="60" rx="3" fill="#071330" />
-                <rect x="0" y="0" width="100" height="60" rx="3" fill="url(#kioskFloorGrid)" />
-                <text x="50" y="57.2" text-anchor="middle" font-size="2.2" fill="#7da0d6" letter-spacing="0.5">
-                  2026年北研创新技术展 · 展馆展台分布图（点击任意展台查看）
-                </text>
-                <g
-                  v-for="booth in validBooths"
-                  :key="booth.id"
-                  class="kiosk-map-booth"
-                  :class="{ 'kiosk-map-booth--active': booth.id === selectedBoothId }"
-                  role="button"
-                  tabindex="0"
-                  :aria-label="`展台 ${booth.id} ${booth.name}`"
-                  @click="selectedBoothId = booth.id"
-                  @keydown.enter.prevent="selectedBoothId = booth.id"
-                >
-                  <rect
-                    :x="booth.x"
-                    :y="booth.y"
-                    :width="booth.w"
-                    :height="booth.h"
-                    rx="1.8"
-                    :fill="zoneColor(booth.zone)"
-                    :opacity="booth.id === selectedBoothId ? 0.96 : 0.36"
-                    :stroke="booth.id === selectedBoothId ? '#ffffff' : zoneColor(booth.zone)"
-                    :stroke-width="booth.id === selectedBoothId ? 0.85 : 0.45"
-                  />
-                  <text
-                    :x="booth.x + booth.w / 2"
-                    :y="booth.y + booth.h / 2 + 1"
-                    text-anchor="middle"
-                    font-size="2.7"
-                    font-weight="800"
-                    fill="#ffffff"
-                  >{{ booth.id }}</text>
-                </g>
-              </svg>
+              <ExpoFloorMap
+                :booths="booths"
+                :selected-id="selectedBoothId"
+                :highlight-id="initialBoothId"
+                @select="selectedBoothId = $event"
+              />
             </div>
 
             <aside v-if="selectedBooth" class="explore-booth-detail">
               <div class="explore-booth-detail__head">
-                <span class="explore-booth-detail__badge" :style="{ background: zoneColor(selectedBooth.zone) }">
+                <span
+                  class="explore-booth-detail__badge"
+                  :style="{ background: zoneColor(selectedBooth.zone, selectedBooth.sub_zone) }"
+                >
                   {{ selectedBooth.id }}
                 </span>
-                <span class="explore-booth-detail__zone">{{ selectedBooth.zone }}</span>
+                <span class="explore-booth-detail__zone">
+                  {{ formatZoneLabel(selectedBooth.zone, selectedBooth.sub_zone) }}
+                </span>
               </div>
               <h3>{{ selectedBooth.name }}</h3>
               <p class="explore-booth-detail__loc">{{ selectedBooth.location }} · {{ selectedBooth.department }}</p>
@@ -458,34 +416,9 @@ function zoneColor(zone) {
 }
 
 /* 地图标签页 */
-.map-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.map-legend__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 14px;
-  border-radius: 999px;
-  background: rgba(13, 30, 68, 0.78);
-  border: 1px solid rgba(56, 189, 248, 0.22);
-  font-size: 13.5px;
-  color: var(--kiosk-text-2);
-}
-
-.map-legend__dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-}
-
 .explore-map-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr);
+  grid-template-columns: minmax(0, 1.75fr) minmax(290px, 0.8fr);
   gap: 20px;
   align-items: start;
 }
@@ -495,25 +428,6 @@ function zoneColor(zone) {
   border-radius: 18px;
   background: rgba(9, 22, 54, 0.78);
   border: 1px solid rgba(56, 189, 248, 0.24);
-}
-
-.explore-map-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-  border-radius: 12px;
-}
-
-.kiosk-map-booth {
-  cursor: pointer;
-}
-
-.kiosk-map-booth rect {
-  transition: opacity 0.2s, stroke-width 0.2s;
-}
-
-.kiosk-map-booth:hover rect {
-  opacity: 0.78;
 }
 
 .explore-booth-detail {

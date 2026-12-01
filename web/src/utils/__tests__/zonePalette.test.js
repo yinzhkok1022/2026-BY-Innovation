@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { ZONE_PALETTE, zonesFrom, zoneColor } from '../zonePalette'
+import {
+  AI_SUBZONE_COLORS,
+  CANONICAL_ZONE_COLORS,
+  ZONE_PALETTE,
+  formatZoneLabel,
+  zonesFrom,
+  zoneColor,
+} from '../zonePalette'
 
 describe('zonePalette(两处地图共用的分区配色)', () => {
   it('调色板为 6 色', () => {
@@ -7,7 +14,7 @@ describe('zonePalette(两处地图共用的分区配色)', () => {
     ZONE_PALETTE.forEach((color) => expect(color).toMatch(/^#[0-9a-f]{6}$/i))
   })
 
-  it('按首次出现顺序去重分区并分配颜色', () => {
+  it('按首次出现顺序去重分区并分配颜色(未知分区轮转,标准分区使用固定语义色)', () => {
     const booths = [
       { id: 'A12', zone: 'AI技术区' },
       { id: 'B03', zone: 'AI技术区' },
@@ -17,6 +24,8 @@ describe('zonePalette(两处地图共用的分区配色)', () => {
       { zone: 'AI技术区', color: ZONE_PALETTE[0] },
       { zone: '能源技术区', color: ZONE_PALETTE[1] },
     ])
+    expect(zoneColor(booths, 'AI全栈', '应用')).toBe(AI_SUBZONE_COLORS.应用)
+    expect(zoneColor(booths, '安全')).toBe(CANONICAL_ZONE_COLORS.安全)
   })
 
   it('分区数超过调色板时颜色循环', () => {
@@ -29,5 +38,10 @@ describe('zonePalette(两处地图共用的分区配色)', () => {
     const booths = [{ id: 'A12', zone: 'AI技术区' }]
     expect(zoneColor(booths, 'AI技术区')).toBe(ZONE_PALETTE[0])
     expect(zoneColor(booths, '不存在的分区')).toBe('#4c6fff')
+  })
+
+  it('formatZoneLabel 正确拼接 AI全栈 子分类', () => {
+    expect(formatZoneLabel('AI全栈', '辅助研发')).toBe('AI全栈 · 辅助研发')
+    expect(formatZoneLabel('安全', '')).toBe('安全')
   })
 })

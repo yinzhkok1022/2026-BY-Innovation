@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { fetchTech } from '../api'
 import { useChat } from '../stores/chat'
 import { domainVisual } from '../utils/matchQuery'
+import { formatZoneLabel } from '../utils/zonePalette'
 import AppIcon from './AppIcon.vue'
 import TechMediaGallery from './TechMediaGallery.vue'
 
@@ -173,7 +174,7 @@ function openChatPanel() {
               <div v-if="booth" class="detail-booth-card">
                 <div class="detail-booth-card__top">
                   <span class="detail-booth-card__no">{{ booth.id }}</span>
-                  <span class="detail-booth-card__zone">{{ booth.zone || '现场展区' }}</span>
+                  <span class="detail-booth-card__zone">{{ formatZoneLabel(booth.zone, booth.sub_zone) }}</span>
                 </div>
                 <div class="detail-booth-card__name">{{ booth.name }}</div>
                 <div class="detail-booth-card__loc">位置：{{ booth.location }}</div>

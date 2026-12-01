@@ -11,8 +11,8 @@ const props = defineProps({
 
 const router = useRouter()
 
-function zoneColor(zone) {
-  return paletteZoneColor(props.booths, zone)
+function zoneColor(zone, subZone = '') {
+  return paletteZoneColor(props.booths, zone, subZone)
 }
 
 const pinBooth = computed(() => props.booths.find((b) => b.id === props.highlightId) || null)
@@ -89,9 +89,9 @@ function goMap(booth) {
           :width="booth.w"
           :height="booth.h"
           rx="1.6"
-          :fill="zoneColor(booth.zone)"
+          :fill="zoneColor(booth.zone, booth.sub_zone)"
           :opacity="booth.id === highlightId ? 0.85 : 0.34"
-          :stroke="zoneColor(booth.zone)"
+          :stroke="zoneColor(booth.zone, booth.sub_zone)"
           :stroke-width="booth.id === highlightId ? 0.75 : 0.45"
         />
         <text

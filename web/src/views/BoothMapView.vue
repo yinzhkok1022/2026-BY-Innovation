@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchBooths } from '../api'
 import AppIcon from '../components/AppIcon.vue'
-import { zonesFrom, zoneColor as paletteZoneColor } from '../utils/zonePalette'
+import ExpoFloorMap from '../components/ExpoFloorMap.vue'
+import { formatZoneLabel, zoneColor as paletteZoneColor } from '../utils/zonePalette'
 
 const route = useRoute()
 const router = useRouter()
@@ -13,12 +14,17 @@ const selectedId = ref('')
 const loading = ref(true)
 const loadError = ref(false)
 
+const routeHighlightId = computed(() => {
+  const target = String(route.query.booth || '')
+  return booths.value.some((b) => b.id === target) ? target : ''
+})
+
 async function load() {
   loading.value = true
   loadError.value = false
   try {
     booths.value = await fetchBooths()
-    const target = route.query.booth
+    const target = String(route.query.booth || '')
     if (target && booths.value.some((b) => b.id === target)) {
       selectedId.value = target
     }
@@ -40,19 +46,14 @@ watch(
   },
 )
 
-const validBooths = computed(() =>
-  booths.value.filter((b) => [b.x, b.y, b.w, b.h].every((v) => Number.isFinite(v))),
-)
-const zones = computed(() => zonesFrom(validBooths.value))
-
-function zoneColor(zone) {
-  return paletteZoneColor(validBooths.value, zone)
+function zoneColor(zone, subZone = '') {
+  return paletteZoneColor(booths.value, zone, subZone)
 }
 
 const selected = computed(() => booths.value.find((b) => b.id === selectedId.value) || null)
 
-function selectBooth(booth) {
-  selectedId.value = booth.id
+function selectBoothId(id) {
+  selectedId.value = id
 }
 
 function goTech(techId) {
@@ -68,18 +69,11 @@ function goTech(techId) {
           <AppIcon name="chevron-left" :size="18" />
           <span>返回撮合首页</span>
         </router-link>
-
-        <div v-if="!loading && !loadError" class="map-legend">
-          <span v-for="item in zones" :key="item.zone" class="map-legend__item">
-            <span class="map-legend__dot" :style="{ background: item.color }" />
-            {{ item.zone }}
-          </span>
-        </div>
       </div>
 
       <div class="map-page__head">
         <h1 class="map-page__title">展台地图</h1>
-        <p class="map-page__subtitle">轻点展馆平面图中的展台，查看展出技术成果与在场交流专家</p>
+        <p class="map-page__subtitle">四大展区一屏全览，轻点展台查看展出技术成果与在场交流专家</p>
       </div>
 
       <div v-if="loading" class="map-error kiosk-glass">加载中…</div>
@@ -91,62 +85,24 @@ function goTech(techId) {
 
       <div v-else class="map-layout">
         <div class="map-canvas kiosk-glass">
-          <svg viewBox="0 0 100 60" class="map-svg" role="img" aria-label="展馆平面图">
-            <defs>
-              <pattern id="hallFloorGrid" width="5" height="5" patternUnits="userSpaceOnUse">
-                <path d="M 5 0 L 0 0 0 5" fill="none" stroke="rgba(56,189,248,0.18)" stroke-width="0.25" />
-              </pattern>
-            </defs>
-            <rect x="0" y="0" width="100" height="60" rx="3" fill="#071330" />
-            <rect x="0" y="0" width="100" height="60" rx="3" fill="url(#hallFloorGrid)" />
-            <text x="50" y="57.2" text-anchor="middle" font-size="2.2" fill="#82a5dc" letter-spacing="0.5">
-              2026年北研创新技术展 · 展馆平面示意图
-            </text>
-            <g
-              v-for="booth in validBooths"
-              :key="booth.id"
-              class="map-booth"
-              :class="{ 'map-booth--active': booth.id === selectedId }"
-              role="button"
-              tabindex="0"
-              :aria-label="`展台 ${booth.id} ${booth.name}`"
-              @click="selectBooth(booth)"
-              @keydown.enter.prevent="selectBooth(booth)"
-              @keydown.space.prevent="selectBooth(booth)"
-            >
-              <rect
-                :x="booth.x"
-                :y="booth.y"
-                :width="booth.w"
-                :height="booth.h"
-                rx="1.6"
-                :fill="zoneColor(booth.zone)"
-                :opacity="booth.id === selectedId ? 0.96 : 0.36"
-                :stroke="booth.id === selectedId ? '#ffffff' : zoneColor(booth.zone)"
-                :stroke-width="booth.id === selectedId ? 0.85 : 0.45"
-              />
-              <text
-                :x="booth.x + booth.w / 2"
-                :y="booth.y + booth.h / 2 + 1"
-                text-anchor="middle"
-                font-size="2.7"
-                font-weight="800"
-                fill="#ffffff"
-              >{{ booth.id }}</text>
-            </g>
-          </svg>
+          <ExpoFloorMap
+            :booths="booths"
+            :selected-id="selectedId"
+            :highlight-id="routeHighlightId"
+            @select="selectBoothId"
+          />
           <p class="map-canvas__tip">
             <AppIcon name="map" :size="15" />
-            点击展台查看技术成果与在场专家
+            点击展区筛选或轻点展台查看技术成果与在场专家
           </p>
         </div>
 
         <aside v-if="selected" class="booth-panel kiosk-glass">
           <div class="booth-panel__badges">
-            <span class="booth-panel__id-badge" :style="{ background: zoneColor(selected.zone) }">
+            <span class="booth-panel__id-badge" :style="{ background: zoneColor(selected.zone, selected.sub_zone) }">
               {{ selected.id }}
             </span>
-            <span class="booth-panel__zone">{{ selected.zone }}</span>
+            <span class="booth-panel__zone">{{ formatZoneLabel(selected.zone, selected.sub_zone) }}</span>
           </div>
           <h2>{{ selected.name }}</h2>
           <p class="booth-panel__meta">
@@ -221,32 +177,6 @@ function goTech(techId) {
   cursor: pointer;
 }
 
-.map-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.map-legend__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(12, 29, 68, 0.78);
-  border: 1px solid rgba(56, 189, 248, 0.24);
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--kiosk-text-2);
-}
-
-.map-legend__dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
 .map-layout {
   display: flex;
   gap: 22px;
@@ -257,26 +187,6 @@ function goTech(techId) {
   flex: 1;
   min-width: 0;
   padding: 18px;
-}
-
-.map-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-  border-radius: 14px;
-  border: 1px solid rgba(56, 189, 248, 0.22);
-}
-
-.map-booth {
-  cursor: pointer;
-}
-
-.map-booth rect {
-  transition: opacity 0.2s var(--ease-out), stroke-width 0.2s;
-}
-
-.map-booth:hover rect {
-  opacity: 0.78;
 }
 
 .map-canvas__tip {

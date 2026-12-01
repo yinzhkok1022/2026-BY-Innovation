@@ -10,6 +10,14 @@ import re
 
 from openpyxl import Workbook, load_workbook
 
+from app.zones import (
+    MAIN_ZONES,
+    format_zone_label,
+    infer_zone_from_tech,
+    normalize_booth_zone,
+    validate_zone_fields,
+)
+
 TEMPLATE_SHEET_TITLE = "技术成果"
 
 HEADERS = {
@@ -28,6 +36,8 @@ HEADERS = {
         "合作方式",
         "技术展联系人",
         "展台编号",
+        "展区",
+        "展区分类",
     ],
 }
 
@@ -48,12 +58,18 @@ FIELD_MAP = {
         "对哪些技术方向有诉求": "tech_demands",
         "合作方式": "cooperation_mode",
         "展台编号": "booth_id",
+        "展区": "zone",
+        "展区分类": "sub_zone",
     },
 }
 
 # 历史演示数据与 PPT 导入沿用的技术字段(Excel 模板不再包含,提交白名单与归一化兼容保留)
 LEGACY_TECH_FIELDS = ("core_tech", "scenarios", "advantages", "cases")
-EXCEL_TECH_FIELDS = tuple(FIELD_MAP["tech"].values())
+# 展区与展区分类归属展台(booths.json)维护,不冗余落盘到 techs.json
+BOOTH_ZONING_FIELDS = ("zone", "sub_zone")
+EXCEL_TECH_FIELDS = tuple(
+    field for field in FIELD_MAP["tech"].values() if field not in BOOTH_ZONING_FIELDS
+)
 PPT_DETAIL_FIELDS = LEGACY_TECH_FIELDS
 PPT_OVERLAP_FIELDS = ("summary", "problems")
 LEGACY_CN_BY_FIELD = {
@@ -103,6 +119,8 @@ EXAMPLE_ROWS = {
         "跨部门联合试点、技术赋能与方案复用",
         "李工",
         "A12",
+        "AI全栈",
+        "应用",
     ],
 }
 
@@ -183,9 +201,18 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
     - enrich(PPT 补充已有): 仅强检 id 存在于库内, 并校验传入文本长度。
     """
     existing_tech_by_id = {t["id"]: t for t in lib["techs"]}
-    existing_booth_ids = {b["id"] for b in lib["booths"]}
+    existing_booths_by_id = {b["id"]: b for b in lib["booths"]}
+    existing_booth_ids = set(existing_booths_by_id)
+    existing_techs_by_booth: dict[str, list[dict]] = {}
+    for tech in lib["techs"]:
+        bid = (tech.get("booth_id") or "").strip()
+        if bid:
+            existing_techs_by_booth.setdefault(bid, []).append(tech)
     departments = set(lib["departments"])
     batch_seen_ids: set[str] = set()
+    # batch_booth_zones[booth_id] = ((zone, sub_zone), is_explicit)
+    # 区分显式填写与隐式兜底推断：显式填写可覆盖同批次此前的隐式猜测，且仅非 error 行才登记
+    batch_booth_zones: dict[str, tuple[tuple[str, str], bool]] = {}
 
     rows = []
     summary = {"ok": 0, "error": 0, "warning": 0}
@@ -196,6 +223,7 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
         errors = []
         warnings = []
         record_id = (data.get("id") or "").strip()
+        pending_booth_zone: tuple[str, tuple[str, str], bool] | None = None
 
         if mode == "enrich":
             action = "enrich"
@@ -218,6 +246,13 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
 
             errors.extend(_check_field_lengths("tech", data))
 
+            z_errors, z_warnings, explicit_pair = validate_zone_fields(
+                data.get("zone") or "",
+                data.get("sub_zone") or "",
+            )
+            errors.extend(z_errors)
+            warnings.extend(z_warnings)
+
             if record_id and record_id in batch_seen_ids:
                 errors.append(f"编号「{record_id}」与本批次数据重复")
             elif record_id and record_id in existing_tech_by_id:
@@ -230,18 +265,77 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
 
             action = "update" if (mode == "upsert" and record_id in existing_tech_by_id) else "create"
 
-            booth_ref = data.get("booth_id") or ""
+            booth_ref = (data.get("booth_id") or "").strip()
             if booth_ref and booth_ref not in existing_booth_ids:
                 warnings.append(f"展台编号「{booth_ref}」不在当前展台库中,导入后将自动创建占位展台")
+
+            if not z_errors:
+                prev_entry = batch_booth_zones.get(booth_ref) if booth_ref else None
+                prev_pair, prev_explicit = prev_entry if prev_entry is not None else (None, False)
+
+                if explicit_pair is None:
+                    if booth_ref and prev_explicit and prev_pair is not None:
+                        resolved_pair = prev_pair
+                        warnings.append(
+                            f"未填写「展区」，兼容旧表将沿用同批次展台「{booth_ref}」的「{format_zone_label(*resolved_pair)}」"
+                        )
+                    elif (
+                        booth_ref
+                        and booth_ref in existing_booths_by_id
+                        and existing_booths_by_id[booth_ref].get("zone") in MAIN_ZONES
+                    ):
+                        resolved_pair = normalize_booth_zone(
+                            existing_booths_by_id[booth_ref],
+                            existing_techs_by_booth.get(booth_ref),
+                        )
+                        warnings.append(
+                            f"未填写「展区」，兼容旧表将沿用展台「{booth_ref}」既有「{format_zone_label(*resolved_pair)}」"
+                        )
+                    elif booth_ref and prev_pair is not None:
+                        resolved_pair = prev_pair
+                        warnings.append(
+                            f"未填写「展区」，兼容旧表将沿用同批次展台「{booth_ref}」的「{format_zone_label(*resolved_pair)}」"
+                        )
+                    else:
+                        resolved_pair = infer_zone_from_tech(data)
+                        warnings.append(
+                            f"未填写「展区」，兼容旧表将按技术领域自动归类为「{format_zone_label(*resolved_pair)}」"
+                        )
+                        if booth_ref:
+                            pending_booth_zone = (booth_ref, resolved_pair, False)
+                elif booth_ref:
+                    if prev_explicit and prev_pair is not None and prev_pair != explicit_pair:
+                        warnings.append(
+                            f"展台「{booth_ref}」在本批次内存在不同展区配置，将沿用首个「{format_zone_label(*prev_pair)}」"
+                        )
+                    else:
+                        if booth_ref in existing_booths_by_id:
+                            existing_pair = normalize_booth_zone(
+                                existing_booths_by_id[booth_ref],
+                                existing_techs_by_booth.get(booth_ref),
+                            )
+                            if existing_pair != explicit_pair:
+                                warnings.append(
+                                    f"展台「{booth_ref}」已有展区为「{format_zone_label(*existing_pair)}」，"
+                                    f"提交后将变更为「{format_zone_label(*explicit_pair)}」"
+                                )
+                        if not prev_explicit:
+                            pending_booth_zone = (booth_ref, explicit_pair, True)
 
             department = data.get("department") or ""
             if department and department not in departments:
                 warnings.append(f"部门「{department}」不在部门字典中,导入后将新增该部门")
 
         status = "error" if errors else ("warning" if warnings else "ok")
-        # 只有能入库的行才占用编号,error 行的 id 不挡后续合法行
-        if record_id and status != "error" and mode != "enrich":
-            batch_seen_ids.add(record_id)
+        # 只有能入库的行才占用编号与展台展区,error 行不污染后续合法行
+        if status != "error" and mode != "enrich":
+            if record_id:
+                batch_seen_ids.add(record_id)
+            if pending_booth_zone is not None:
+                b_ref, pair, is_explicit = pending_booth_zone
+                existing_entry = batch_booth_zones.get(b_ref)
+                if is_explicit or existing_entry is None:
+                    batch_booth_zones[b_ref] = (pair, is_explicit)
 
         summary[status] += 1
         rows.append({
@@ -273,7 +367,7 @@ def clean_commit_data(sheet: str, data: dict) -> dict:
 
 
 def check_commit_row(lib: dict, sheet: str, data: dict, mode: str = "upsert") -> list[str]:
-    """commit 前的服务端复核:必填、目标存在性(enrich)、字段长度。"""
+    """commit 前的服务端复核:必填、目标存在性(enrich)、展区枚举、字段长度。"""
     errors = []
     if mode == "enrich":
         record_id = (data.get("id") or "").strip()
@@ -285,6 +379,11 @@ def check_commit_row(lib: dict, sheet: str, data: dict, mode: str = "upsert") ->
         for field in REQUIRED[sheet]:
             if not data.get(field):
                 errors.append("必填字段缺失: " + CN_BY_FIELD[sheet][field])
+        z_errors, _, _ = validate_zone_fields(
+            data.get("zone") or "",
+            data.get("sub_zone") or "",
+        )
+        errors.extend(z_errors)
     errors.extend(_check_field_lengths(sheet, data))
     return errors
 
@@ -329,16 +428,22 @@ def _next_placeholder_rect(existing_booths: list[dict]) -> dict:
     }
 
 
-def _build_placeholder_booth(booth_id: str, tech: dict, existing_booths: list[dict]) -> dict:
+def _build_placeholder_booth(
+    booth_id: str,
+    tech: dict,
+    existing_booths: list[dict],
+    zone_pair: tuple[str, str] | None = None,
+) -> dict:
     dept = (tech.get("department") or "").strip()
-    field = (tech.get("field") or "").strip()
     tech_name = (tech.get("name") or "").strip()
+    zone, sub_zone = zone_pair or infer_zone_from_tech(tech)
     rect = _next_placeholder_rect(existing_booths)
     return {
         "id": booth_id,
         "name": f"{booth_id} 展台",
         "department": dept,
-        "zone": field or "综合展区",
+        "zone": zone,
+        "sub_zone": sub_zone,
         "location": f"{booth_id} 展位",
         "intro": (
             f"展示{dept + ' ' if dept else ''}「{tech_name}」等相关创新技术成果。"
@@ -399,17 +504,24 @@ def _normalize_row(sheet: str, data: dict) -> dict:
 def _sync_side_entities(
     lib: dict,
     tech_data: dict,
-    existing_booth_ids: set[str],
+    booth_by_id: dict[str, dict],
     existing_expert_ids: set[str],
     existing_expert_keys: set[tuple[str, str]],
     added: dict,
+    zone_pair: tuple[str, str] | None = None,
+    explicit_zone: bool = False,
 ) -> None:
-    """同步维护占位展台、第一贡献人专家与部门字典。"""
-    booth_id = tech_data.get("booth_id") or ""
-    if booth_id and booth_id not in existing_booth_ids:
-        lib["booths"].append(_build_placeholder_booth(booth_id, tech_data, lib["booths"]))
-        existing_booth_ids.add(booth_id)
-        added["booths"].append(booth_id)
+    """同步维护占位展台（含展区归属）、第一贡献人专家与部门字典。"""
+    booth_id = (tech_data.get("booth_id") or "").strip()
+    if booth_id:
+        if booth_id not in booth_by_id:
+            booth = _build_placeholder_booth(booth_id, tech_data, lib["booths"], zone_pair=zone_pair)
+            lib["booths"].append(booth)
+            booth_by_id[booth_id] = booth
+            added["booths"].append(booth_id)
+        elif explicit_zone and zone_pair is not None:
+            booth_by_id[booth_id]["zone"] = zone_pair[0]
+            booth_by_id[booth_id]["sub_zone"] = zone_pair[1]
 
     for name in _split_contributors(tech_data.get("contributor") or ""):
         key = (name, booth_id)
@@ -426,13 +538,49 @@ def _sync_side_entities(
         added["departments"].append(department)
 
 
+def _resolve_commit_zone(
+    booth_id: str,
+    raw_zone: str,
+    raw_sub_zone: str,
+    tech_data: dict,
+    booth_by_id: dict[str, dict],
+    batch_booth_zones: dict[str, tuple[tuple[str, str], bool]],
+) -> tuple[tuple[str, str] | None, bool]:
+    """按批内显式首个优先 > 隐式兜底推断原则解析目标展台应写入的展区。"""
+    _, _, explicit_pair = validate_zone_fields(raw_zone, raw_sub_zone)
+    if not booth_id:
+        return explicit_pair, explicit_pair is not None
+
+    prev = batch_booth_zones.get(booth_id)
+    if prev is not None:
+        prev_pair, prev_explicit = prev
+        if prev_explicit:
+            return prev_pair, False
+        if explicit_pair is not None:
+            batch_booth_zones[booth_id] = (explicit_pair, True)
+            return explicit_pair, True
+        return prev_pair, False
+
+    if explicit_pair is not None:
+        batch_booth_zones[booth_id] = (explicit_pair, True)
+        return explicit_pair, True
+
+    if booth_id in booth_by_id:
+        return None, False
+
+    inferred = infer_zone_from_tech(tech_data)
+    batch_booth_zones[booth_id] = (inferred, False)
+    return inferred, False
+
+
 def commit_rows(lib: dict, rows: list[dict]) -> dict:
     """按 mode 执行新增 / Excel 台账 Upsert / PPT 补充 Enrich 并原子落库。"""
     from app.data_store import save_library
     from app.media_store import cleanup_staging_ids, commit_tech_media
 
     tech_by_id = {t["id"]: t for t in lib["techs"]}
-    existing_booth_ids = {b["id"] for b in lib["booths"]}
+    booth_by_id = {b["id"]: b for b in lib["booths"]}
+    batch_booth_zones: dict[str, tuple[tuple[str, str], bool]] = {}
     existing_expert_ids = {e["id"] for e in lib["experts"]}
     existing_expert_keys = {
         (e.get("name", "").strip(), e.get("booth_id", "").strip())
@@ -479,6 +627,10 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
             updated["techs"] += 1
             continue
 
+        raw_zone = data.pop("zone", "")
+        raw_sub_zone = data.pop("sub_zone", "")
+        booth_id = (data.get("booth_id") or "").strip()
+
         if existing is not None:
             if mode == "create":
                 skipped += 1
@@ -492,13 +644,23 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
             existing.setdefault("tags", [])
             existing.setdefault("status", "published")
             existing.setdefault("media", [])
+            zone_pair, explicit_zone = _resolve_commit_zone(
+                booth_id,
+                raw_zone,
+                raw_sub_zone,
+                existing,
+                booth_by_id,
+                batch_booth_zones,
+            )
             _sync_side_entities(
                 lib,
                 existing,
-                existing_booth_ids,
+                booth_by_id,
                 existing_expert_ids,
                 existing_expert_keys,
                 added,
+                zone_pair=zone_pair,
+                explicit_zone=explicit_zone,
             )
             updated["techs"] += 1
             continue
@@ -509,16 +671,26 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
             persisted_media, row_sids = commit_tech_media(record_id, raw_media, [])
             data["media"] = persisted_media
             used_staging_ids.update(row_sids)
+        zone_pair, explicit_zone = _resolve_commit_zone(
+            booth_id,
+            raw_zone,
+            raw_sub_zone,
+            data,
+            booth_by_id,
+            batch_booth_zones,
+        )
         lib["techs"].append(data)
         tech_by_id[record_id] = data
         added["techs"] += 1
         _sync_side_entities(
             lib,
             data,
-            existing_booth_ids,
+            booth_by_id,
             existing_expert_ids,
             existing_expert_keys,
             added,
+            zone_pair=zone_pair,
+            explicit_zone=explicit_zone,
         )
 
     save_library(lib)

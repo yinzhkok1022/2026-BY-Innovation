@@ -7,6 +7,7 @@ import ChatPanel from '../components/ChatPanel.vue'
 import TechMediaGallery from '../components/TechMediaGallery.vue'
 import { useChat } from '../stores/chat'
 import { domainVisual } from '../utils/matchQuery'
+import { formatZoneLabel } from '../utils/zonePalette'
 
 const route = useRoute()
 const router = useRouter()
@@ -178,7 +179,10 @@ function askQuestion(question) {
               <div class="booth-box">
                 <div class="booth-box__info">
                   <p class="booth-box__name">{{ booth?.name }}({{ booth?.location }})</p>
-                  <p class="booth-box__no">展台号: {{ booth?.id }}</p>
+                  <p class="booth-box__no">
+                    展台号: {{ booth?.id }}
+                    <span v-if="booth?.zone"> · {{ formatZoneLabel(booth.zone, booth.sub_zone) }}</span>
+                  </p>
                   <p class="booth-box__intro">{{ booth?.intro }}</p>
                 </div>
                 <button class="booth-box__go" @click="router.push('/map?booth=' + encodeURIComponent(booth?.id || ''))">

@@ -13,6 +13,7 @@ import contextvars
 import io
 import json
 import os
+import re
 import ssl
 import time
 import urllib.request
@@ -290,13 +291,73 @@ def _is_ssl_error(exc: BaseException) -> bool:
     return False
 
 
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
+_UNCLOSED_THINK_RE = re.compile(r"^\s*<think\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
+_CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\s*(.*?)```", re.DOTALL)
+
+
+def strip_think_tags(text: str) -> str:
+    """剥离推理模型(如 DeepSeek-R1 / glm-5.3-flash)输出的 <think>...</think> 思考块。"""
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _extract_json_object(text: str) -> str | None:
+    """从包含前后说明文字的文本中安全提取首个合法 JSON 对象原文。"""
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx == -1:
+            return None
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict):
+            return text[idx:end]
+        pos = idx + 1
+
+
 def _strip_json_fence(text: str) -> str:
-    """兼容部分模型在 JSON 外层包裹 ```json ... ``` 代码块。"""
-    s = text.strip()
-    if s.startswith("```"):
-        lines = s.splitlines()
-        if len(lines) >= 2 and lines[-1].strip() == "```":
-            return "\n".join(lines[1:-1]).strip()
+    """兼容推理模型思考块、```json ... ``` 代码块与前后说明文字,安全提取 JSON。"""
+    if not isinstance(text, str):
+        return ""
+    s = strip_think_tags(text)
+    if not s:
+        return ""
+    try:
+        json.loads(s)
+        return s
+    except json.JSONDecodeError:
+        pass
+
+    matches = list(_CODE_FENCE_RE.finditer(s))
+    matches.sort(key=lambda m: (0 if m.group(1).lower() == "json" else (1 if not m.group(1) else 2)))
+    fallback_json: str | None = None
+    for match in matches:
+        block = match.group(2).strip()
+        if not block:
+            continue
+        try:
+            parsed = json.loads(block)
+        except json.JSONDecodeError:
+            extracted = _extract_json_object(block)
+            if extracted is not None:
+                return extracted
+            continue
+        if isinstance(parsed, dict):
+            return block
+        if fallback_json is None:
+            fallback_json = block
+
+    extracted = _extract_json_object(s)
+    if extracted is not None:
+        return extracted
+    if fallback_json is not None:
+        return fallback_json
     return s
 
 
@@ -362,7 +423,7 @@ async def complete_json(
         )
     try:
         parsed = json.loads(_strip_json_fence(content))
-    except (json.JSONDecodeError, TypeError) as exc:
+    except (json.JSONDecodeError, TypeError, AttributeError) as exc:
         raise ValueError("LLM 返回非 JSON") from exc
     if not isinstance(parsed, dict):
         raise LLMError("LLM 返回的不是 JSON 对象")
@@ -405,9 +466,16 @@ async def _chat_once(
     resp, _ = await _post_with_proxy_fallback(target_url, post_kwargs)
     resp.raise_for_status()
     try:
-        return resp.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
+        data = resp.json()
+        raw_content = data["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise LLMError("LLM 响应缺少 choices/message/content") from exc
+    if not isinstance(raw_content, str):
+        raise LLMError("LLM 响应 content 为空或非字符串")
+    cleaned = strip_think_tags(raw_content)
+    if not cleaned:
+        raise LLMError("LLM 响应 content 为空")
+    return cleaned
 
 
 def _is_timeout_exception(exc: BaseException | None) -> bool:
@@ -479,8 +547,13 @@ def _extract_probe_reply(data: dict) -> str:
     if not isinstance(message, dict):
         raise TypeError("message 非对象")
     content = message.get("content")
-    if isinstance(content, str) and content.strip():
-        return " ".join(content.split())[:80]
+    if isinstance(content, str):
+        cleaned = strip_think_tags(content)
+        if cleaned:
+            return " ".join(cleaned.split())[:80]
+        if content.strip():
+            # 推理模型仅输出 <think> 思考块未输出正文
+            return "(推理模型已连通,思考阶段未输出正文)"
     reasoning = message.get("reasoning_content") or message.get("reasoning")
     if isinstance(reasoning, str) and reasoning.strip():
         # 推理模型在思考阶段即达 max_tokens 时 content 可能缺失或为空

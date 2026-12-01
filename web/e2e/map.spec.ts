@@ -13,12 +13,25 @@ test.beforeEach(async ({ page }) => {
   await freshPage(page)
 })
 
-test('地图渲染 10 个展台与分区图例,默认显示空态面板', async ({ page }) => {
+test('地图渲染 10 个展台与四大展区筛选,默认显示空态面板', async ({ page }) => {
   await page.goto('/map')
   await expect(page.getByRole('heading', { name: '展台地图' })).toBeVisible()
   await expect(page.locator('.map-booth')).toHaveCount(10)
-  await expect(page.locator('.map-legend__item')).toHaveCount(5)
+  await expect(page.locator('.map-legend__item')).toHaveCount(4)
+  await expect(page.locator('.map-legend__subchip')).toHaveCount(3)
   await expect(page.locator('.booth-panel--empty')).toContainText('从地图中选择一个展台')
+})
+
+test('支持按展区筛选和搜索定位展台', async ({ page }) => {
+  await page.goto('/map')
+  await page.locator('.map-legend__item', { hasText: '生态' }).click()
+  await expect(page.locator('.map-booth--dimmed')).toHaveCount(8)
+  await page.locator('.map-legend__item', { hasText: '生态' }).click()
+  await expect(page.locator('.map-booth--dimmed')).toHaveCount(0)
+
+  await page.getByTestId('map-search-input').fill('C10')
+  await page.getByTestId('map-search-input').press('Enter')
+  await expect(page.locator('.booth-panel h2')).toHaveText('清洁能源展台')
 })
 
 test('点击展台显示详情面板与技术/专家列表', async ({ page }) => {

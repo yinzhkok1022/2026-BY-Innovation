@@ -14,7 +14,7 @@ import httpx
 
 from app.config import settings
 from app.data_store import experts_by_booth, get_tech
-from app.llm import LLMError, chat_text, timeout_budget
+from app.llm import LLMError, chat_text, strip_think_tags, timeout_budget
 
 logger = logging.getLogger("app.chat")
 
@@ -62,6 +62,8 @@ def _mock_reply(tech) -> str:
 
 def _sanitize_reply(reply: str, lib: dict) -> str:
     """输出侧兜底:回复中出现的库外编号一律打码,真实库内编号不受影响。"""
+    if not isinstance(reply, str):
+        return ""
     allowed = (
         {tech["id"] for tech in lib["techs"]}
         | {booth["id"] for booth in lib["booths"]}
@@ -113,7 +115,14 @@ async def chat_reply(messages: list[dict], tech_id: str | None, lib: dict) -> st
                 chat_text(prompt_messages, ""),
                 timeout=wall_ceiling,
             )
-    except (LLMError, TimeoutError, ValueError, httpx.HTTPError) as exc:
+    except (LLMError, TimeoutError, ValueError, TypeError, AttributeError, httpx.HTTPError) as exc:
         logger.warning("对话 LLM 调用失败或超时，返回兜底话术 (%s)", type(exc).__name__)
         return _CHAT_FALLBACK_REPLY
-    return _sanitize_reply(reply, lib)
+    if not isinstance(reply, str):
+        logger.warning("对话 LLM 返回非字符串回复，返回兜底话术 (%s)", type(reply).__name__)
+        return _CHAT_FALLBACK_REPLY
+    cleaned = strip_think_tags(reply)
+    if not cleaned:
+        logger.warning("对话 LLM 返回空回复，返回兜底话术")
+        return _CHAT_FALLBACK_REPLY
+    return _sanitize_reply(cleaned, lib)
