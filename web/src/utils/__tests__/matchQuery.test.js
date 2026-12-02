@@ -63,7 +63,12 @@ describe('matchQuery(电子屏查询与标签工具)', () => {
     expect(domainVisual('人工智能', ['大模型']).icon).toBe('cloud')
   })
 
-  it('matchModeMeta 与 cardSourceMeta 明确区分 LLM 精选与关键词粗排', () => {
+  it('matchModeMeta 与 cardSourceMeta 明确区分 LLM 精选、深度匹配中与关键词粗排', () => {
+    expect(matchModeMeta('refining')).toMatchObject({
+      label: 'AI 深度匹配中',
+      icon: 'spark',
+      tone: 'refining',
+    })
     expect(matchModeMeta('llm')).toMatchObject({ label: 'AI 大模型精选', tone: 'llm' })
     expect(matchModeMeta('coarse')).toMatchObject({ label: '关键词粗排', tone: 'coarse' })
     expect(matchModeMeta('coarse_fallback')).toMatchObject({ label: '关键词粗排（AI 降级）', tone: 'fallback' })

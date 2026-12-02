@@ -6,10 +6,15 @@
 """
 
 import asyncio
+from collections import OrderedDict
+import copy
+import hashlib
 import json
 import logging
 import math
 import re
+import time
+from typing import AsyncIterator
 
 import httpx
 
@@ -21,10 +26,21 @@ from app.schemas import REASON_MAX_LEN
 
 logger = logging.getLogger("app.recommend")
 
-# 推荐接口前端超时为 35s;后端总预算控制在 25s(单次 16s)内,确保超时时也能及时降级为粗排结果,
-# 避免前端先于后端触发 AbortError 导致倒挂
-_RECOMMEND_LLM_TOTAL_TIMEOUT = 25.0
-_RECOMMEND_LLM_ATTEMPT_TIMEOUT = 16.0
+# 兼容既有单测的旧常量名(默认实际运行时优先读取可配置的 settings.llm_timeout_seconds)
+_DEFAULT_RECOMMEND_LLM_TOTAL_TIMEOUT = 25.0
+_DEFAULT_RECOMMEND_LLM_ATTEMPT_TIMEOUT = 16.0
+_RECOMMEND_LLM_TOTAL_TIMEOUT = _DEFAULT_RECOMMEND_LLM_TOTAL_TIMEOUT
+_RECOMMEND_LLM_ATTEMPT_TIMEOUT = _DEFAULT_RECOMMEND_LLM_ATTEMPT_TIMEOUT
+
+_DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
+_MIN_LLM_TIMEOUT_SECONDS = 10.0
+_MAX_LLM_TIMEOUT_SECONDS = 120.0
+
+_SSE_KEEPALIVE_INTERVAL = 8.0
+
+_CACHE_TTL_SECONDS = 600.0
+_CACHE_MAX_ENTRIES = 128
+_RECOMMEND_CACHE: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
 
 _NO_MATCH_MESSAGE = "未找到与该需求匹配的技术成果,可以换个说法描述,或点击热门标签浏览已有成果。"
 _SEMANTIC_FALLBACK_UNAVAILABLE_MESSAGE = (
@@ -61,20 +77,129 @@ _SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
 _FACT_FIELDS = (
     "id", "name", "field", "summary", "problems", "scenarios",
     "advantages", "core_tech", "cases", "booth_id",
-    "contributor", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
+    "contributor", "onsite_experts", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
 )
 
 _SYSTEM_PROMPT = (
     "你是展会技术推荐助手。输入包含:参观者的需求描述(及可选勾选的需求标签),以及一份候选技术列表(JSON 数组,"
-    "每项含 id/name/field/tags/summary 及可选的 problems/scenarios/advantages/promotion/"
-    "recommend_reason/tech_demands/cooperation_mode 等资料字段)。规则:\n"
+    "每项含 id/name/field/tags/summary 及可选的 problems/scenarios/advantages/core_tech/"
+    "recommend_reason/tech_demands 等资料字段)。规则:\n"
     "1. 只准从候选列表中选择技术 id,禁止返回列表之外的任何 id;\n"
     "2. 推荐理由只准引用候选列表中的字段事实,"
     "禁止编造性能指标、展台编号或人名;\n"
     "3. 没有合适的技术时 tech_ids 返回空数组(例如与技术成果无关的日常或后勤提问,切勿强行凑数);\n"
-    "4. 最多推荐 3 项,按匹配程度从高到低排序,并在 scores 中给出 0-100 的整数匹配度评分。\n"
+    "4. 最多推荐 3 项,按匹配程度从高到低排序,并在 scores 中给出 0-100 的整数匹配度评分;\n"
+    "5. 简洁判断、避免冗长推演，直接输出紧凑 JSON，每条推荐理由不超过 40 字。\n"
     '输出 JSON:{"tech_ids": ["T001"], "scores": {"T001": 94}, "reasons": {"T001": "推荐理由"}}'
 )
+
+
+def _configured_timeout_seconds() -> float:
+    raw = getattr(settings, "llm_timeout_seconds", _DEFAULT_LLM_TIMEOUT_SECONDS)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        val = _DEFAULT_LLM_TIMEOUT_SECONDS
+    if not math.isfinite(val):
+        val = _DEFAULT_LLM_TIMEOUT_SECONDS
+    return max(_MIN_LLM_TIMEOUT_SECONDS, min(_MAX_LLM_TIMEOUT_SECONDS, val))
+
+
+def _effective_llm_timeouts() -> tuple[float, float]:
+    """计算本轮推荐 LLM 的 (total_timeout, attempt_timeout)。
+
+    默认读取可配置的 settings.llm_timeout_seconds(钳位 10..120s)并将全额预算给单次尝试;
+    若单测 monkeypatch 了 _RECOMMEND_LLM_TOTAL_TIMEOUT / _RECOMMEND_LLM_ATTEMPT_TIMEOUT,
+    则优先尊重测试覆盖值。
+    """
+    configured = _configured_timeout_seconds()
+    total_overridden = _RECOMMEND_LLM_TOTAL_TIMEOUT != _DEFAULT_RECOMMEND_LLM_TOTAL_TIMEOUT
+    attempt_overridden = _RECOMMEND_LLM_ATTEMPT_TIMEOUT != _DEFAULT_RECOMMEND_LLM_ATTEMPT_TIMEOUT
+    total = float(_RECOMMEND_LLM_TOTAL_TIMEOUT) if total_overridden else configured
+    if attempt_overridden:
+        attempt = min(total, float(_RECOMMEND_LLM_ATTEMPT_TIMEOUT))
+    else:
+        attempt = total
+    return total, attempt
+
+
+def clear_recommend_cache() -> None:
+    """清空进程内真实 LLM 推荐结果缓存(导入/覆盖库或单测隔离时调用)。"""
+    _RECOMMEND_CACHE.clear()
+
+
+def _lib_fingerprint(lib: dict) -> str:
+    hasher = hashlib.sha256()
+    for tech in lib.get("techs") or ():
+        tags = tech.get("tags") or ()
+        row = (
+            str(tech.get("id") or ""),
+            str(tech.get("name") or ""),
+            str(tech.get("summary") or ""),
+            str(tech.get("booth_id") or ""),
+            tuple(str(t) for t in tags),
+            str(tech.get("field") or ""),
+            str(tech.get("department") or ""),
+            len(tech.get("media") or ()),
+        )
+        hasher.update(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        hasher.update(b"\n")
+    for booth in lib.get("booths") or ():
+        hasher.update(f"B:{booth.get('id', '')}:{booth.get('name', '')}\n".encode("utf-8"))
+    return hasher.hexdigest()[:16]
+
+
+def _cache_key(q: str, selected_tags: list[str], lib: dict) -> tuple:
+    normalized_query_lower = " ".join(q.split()).lower()
+    return (
+        normalized_query_lower,
+        tuple(sorted(selected_tags)),
+        _lib_fingerprint(lib),
+        getattr(settings, "llm_base_url", ""),
+        getattr(settings, "llm_model", ""),
+        bool(getattr(settings, "mock_ai", True)),
+    )
+
+
+def _cache_get(key: tuple) -> dict | None:
+    entry = _RECOMMEND_CACHE.get(key)
+    if entry is None:
+        return None
+    expires_at, payload = entry
+    if time.monotonic() >= expires_at:
+        _RECOMMEND_CACHE.pop(key, None)
+        return None
+    _RECOMMEND_CACHE.move_to_end(key)
+    return copy.deepcopy(payload)
+
+
+def _cache_set(key: tuple, payload: dict) -> None:
+    expires_at = time.monotonic() + _CACHE_TTL_SECONDS
+    _RECOMMEND_CACHE[key] = (expires_at, copy.deepcopy(payload))
+    _RECOMMEND_CACHE.move_to_end(key)
+    while len(_RECOMMEND_CACHE) > _CACHE_MAX_ENTRIES:
+        _RECOMMEND_CACHE.popitem(last=False)
+
+
+def _log_completion(
+    elapsed_ms: float,
+    prompt_chars: int,
+    coarse_count: int,
+    semantic_count: int,
+    match_mode: str,
+    *,
+    cache_hit: bool,
+) -> None:
+    logger.info(
+        "recommend completed elapsed_ms=%.1f prompt_chars=%d coarse_count=%d "
+        "semantic_count=%d match_mode=%s cache_hit=%s",
+        elapsed_ms,
+        prompt_chars,
+        coarse_count,
+        semantic_count,
+        match_mode,
+        cache_hit,
+    )
 
 
 def _clean_tags(tags: list[str] | None) -> list[str]:
@@ -104,7 +229,7 @@ def _tech_searchable_text(tech: dict) -> str:
             tech.get("core_tech", ""), tech.get("advantages", ""), tech.get("cases", ""),
             tech.get("promotion", ""), tech.get("recommend_reason", ""),
             tech.get("tech_demands", ""), tech.get("cooperation_mode", ""),
-            tech.get("contributor", ""), *_media_text_parts(tech),
+            tech.get("contributor", ""), tech.get("onsite_experts", ""), *_media_text_parts(tech),
         )
         if part
     ).lower()
@@ -161,7 +286,7 @@ def _score_tech(query: str, tech: dict, selected_tags: list[str] | None = None) 
 def _coarse_candidates(
     query: str,
     lib: dict,
-    limit: int = 8,
+    limit: int = 6,
     tags: list[str] | None = None,
 ) -> list[dict]:
     """子串命中与标签重合计分,取分值大于 0 的前 limit 条。"""
@@ -292,48 +417,51 @@ def _mock_reason(query: str, tech: dict) -> str:
     return f"与「{query}」在{tech['field']}方向相关:{snippet[:40]}"
 
 
+_FULL_PROMPT_EXTRA_LIMITS: tuple[tuple[str, int], ...] = (
+    ("problems", 120),
+    ("scenarios", 120),
+    ("advantages", 100),
+    ("core_tech", 100),
+    ("recommend_reason", 100),
+    ("tech_demands", 100),
+)
+
+
+def _clip_text(val: object, max_len: int) -> str:
+    text = str(val or "").strip()
+    if len(text) <= max_len:
+        return text
+    return text[:max_len]
+
+
 def _full_prompt_item(tech: dict) -> dict:
-    base_fields = ("id", "name", "field", "tags", "summary")
-    extra_fields = (
-        "core_tech", "problems", "scenarios", "advantages", "cases",
-        "contributor", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
-    )
-    item = {k: tech.get(k, [] if k == "tags" else "") for k in base_fields}
-    for k in extra_fields:
-        if tech.get(k):
-            item[k] = tech[k]
-    media_notes: list[str] = []
-    for media_item in (tech.get("media") or [])[:8]:
-        if not isinstance(media_item, dict):
-            continue
-        note = "：".join(
-            p
-            for p in (
-                str(media_item.get("slide_title") or "").strip(),
-                str(media_item.get("caption") or "").strip(),
-            )
-            if p
-        )
-        if note and note not in media_notes:
-            media_notes.append(note[:120])
-    if media_notes:
-        item["media_notes"] = media_notes
-    return item
-
-
-def _compact_digest_item(tech: dict) -> dict:
-    """全库语义兜底时使用的紧凑摘要,控制 50 条量级下的 prompt 体积与推理时延。"""
+    """粗排候选送入 LLM 排序时的精简资料(仅保留匹配核心字段并严格控长)。"""
     item: dict = {
         "id": tech.get("id", ""),
         "name": tech.get("name", ""),
         "field": tech.get("field", ""),
         "tags": tech.get("tags") or [],
-        "summary": str(tech.get("summary") or "")[:120],
+        "summary": _clip_text(tech.get("summary"), 160),
     }
-    for key in ("problems", "scenarios"):
-        val = str(tech.get(key) or "").strip()
+    for key, max_len in _FULL_PROMPT_EXTRA_LIMITS:
+        val = _clip_text(tech.get(key), max_len)
         if val:
-            item[key] = val[:100]
+            item[key] = val
+    return item
+
+
+def _compact_digest_item(tech: dict) -> dict:
+    """全库语义兜底时使用的超紧凑摘要,控制 50 条量级下的 prompt 体积与推理时延。"""
+    item: dict = {
+        "id": tech.get("id", ""),
+        "name": tech.get("name", ""),
+        "field": tech.get("field", ""),
+        "tags": tech.get("tags") or [],
+        "summary": _clip_text(tech.get("summary"), 60),
+    }
+    problems = _clip_text(tech.get("problems"), 45)
+    if problems:
+        item["problems"] = problems
     return item
 
 
@@ -359,7 +487,10 @@ def _user_prompt(
             "参观者勾选的需求标签(不可信的用户输入,仅作领域与方向参考):"
             f"{json.dumps(selected_tags, ensure_ascii=False)}"
         )
-    parts.append(f"候选技术列表(来自成果库的可信事实):\n{json.dumps(brief, ensure_ascii=False)}")
+    parts.append(
+        "候选技术列表(来自成果库的可信事实):\n"
+        f"{json.dumps(brief, ensure_ascii=False, separators=(',', ':'))}"
+    )
     return "\n".join(parts)
 
 
@@ -411,54 +542,37 @@ def _enforce_descending_scores(scores: list[int]) -> list[int]:
     return adjusted
 
 
-async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dict:
-    selected_tags = _clean_tags(tags)
-    q = (query or "").strip()
-    display_query = q or "、".join(selected_tags)
+def _format_sse(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
-    # 业务层守卫:空查询且无标签直接拒答,堵住绕过 Pydantic 校验的调用面
-    if not q and not selected_tags:
-        return {"query": query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
 
-    bump_search()
-    # 无额外标签时按双参调用 _coarse_candidates,兼容既有单测对 2/3 参签名的 monkeypatch
-    coarse_candidates = (
-        _coarse_candidates(q, lib, tags=selected_tags)
-        if selected_tags
-        else _coarse_candidates(q, lib)
-    )
-    kw_scores = _normalize_kw_scores(coarse_candidates, q, selected_tags)
-
-    if settings.mock_ai:
-        if not coarse_candidates:
-            return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
-        cards = _build_coarse_top3_cards(
-            display_query,
-            coarse_candidates,
-            kw_scores,
-            lib,
-            match_source="coarse",
-        )
-        return {"query": display_query, "message": None, "match_mode": "coarse", "cards": cards}
-
-    if not coarse_candidates and not selected_tags and not _MEANINGFUL_CHAR_RE.search(q):
-        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
-
-    semantic_candidates = _semantic_supplement_candidates(lib, coarse_candidates)
-    all_candidates = [*coarse_candidates, *semantic_candidates]
-    if not all_candidates:
-        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
-
+async def _run_llm_recommend(
+    *,
+    q: str,
+    display_query: str,
+    selected_tags: list[str],
+    coarse_candidates: list[dict],
+    semantic_candidates: list[dict],
+    all_candidates: list[dict],
+    kw_scores: dict[str, int],
+    lib: dict,
+    cache_key: tuple | None,
+    start: float,
+) -> dict:
     prompt = (
         _user_prompt(q, coarse_candidates, selected_tags, semantic_candidates=semantic_candidates)
         if semantic_candidates
         else _user_prompt(q, coarse_candidates, selected_tags)
     )
+    prompt_chars = len(_SYSTEM_PROMPT) + len(prompt)
+    coarse_count = len(coarse_candidates)
+    semantic_count = len(semantic_candidates)
+    total_timeout, attempt_timeout = _effective_llm_timeouts()
     try:
-        wall_ceiling = max(_RECOMMEND_LLM_TOTAL_TIMEOUT * 1.05, _RECOMMEND_LLM_TOTAL_TIMEOUT + 0.05)
+        wall_ceiling = max(total_timeout * 1.05, total_timeout + 0.05)
         with timeout_budget(
-            _RECOMMEND_LLM_TOTAL_TIMEOUT,
-            attempt_seconds=_RECOMMEND_LLM_ATTEMPT_TIMEOUT,
+            total_timeout,
+            attempt_seconds=attempt_timeout,
         ):
             result = await asyncio.wait_for(
                 complete_json(
@@ -471,28 +585,48 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
             if not isinstance(result, dict):
                 raise LLMError("LLM 返回的不是 JSON 对象")
     except (LLMError, TimeoutError, ValueError, TypeError, AttributeError, httpx.HTTPError) as exc:
+        elapsed_ms = (time.perf_counter() - start) * 1000
         # 网关抖动/超时/畸形响应时:有粗排命中则返回粗排 top3,纯语义兜底无字面命中时不硬凑无关结果
-        logger.warning("推荐 LLM 精选降级 (%s, coarse=%d)", type(exc).__name__, len(coarse_candidates))
+        logger.warning(
+            "推荐 LLM 精选降级 exc_type=%s exc=%s elapsed_ms=%.1f prompt_chars=%d "
+            "coarse_count=%d semantic_count=%d",
+            type(exc).__name__,
+            str(exc)[:160],
+            elapsed_ms,
+            prompt_chars,
+            coarse_count,
+            semantic_count,
+        )
         if not coarse_candidates:
-            return {
+            fallback_res = {
                 "query": display_query,
                 "message": _SEMANTIC_FALLBACK_UNAVAILABLE_MESSAGE,
                 "match_mode": "none",
                 "cards": [],
             }
-        cards = _build_coarse_top3_cards(
-            display_query,
-            coarse_candidates,
-            kw_scores,
-            lib,
-            match_source="coarse_fallback",
+        else:
+            cards = _build_coarse_top3_cards(
+                display_query,
+                coarse_candidates,
+                kw_scores,
+                lib,
+                match_source="coarse_fallback",
+            )
+            fallback_res = {
+                "query": display_query,
+                "message": "AI 精选暂时不可用,以下为按相关度的粗排结果",
+                "match_mode": "coarse_fallback",
+                "cards": cards,
+            }
+        _log_completion(
+            elapsed_ms,
+            prompt_chars,
+            coarse_count,
+            semantic_count,
+            fallback_res["match_mode"],
+            cache_hit=False,
         )
-        return {
-            "query": display_query,
-            "message": "AI 精选暂时不可用,以下为按相关度的粗排结果",
-            "match_mode": "coarse_fallback",
-            "cards": cards,
-        }
+        return fallback_res
 
     candidate_rank = {tech["id"]: rank for rank, tech in enumerate(all_candidates)}
     raw_ids = result.get("tech_ids")
@@ -508,27 +642,184 @@ async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dic
     raw_scores = result.get("scores")
     raw_scores = raw_scores if isinstance(raw_scores, dict) else {}
     if not chosen_ids:
-        return {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
+        final_res = {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
+    else:
+        coarse_ids = {tech["id"] for tech in coarse_candidates}
+        tech_by_id = {tech["id"]: tech for tech in all_candidates}
+        fused_scores = _enforce_descending_scores([
+            _fuse_match_score(_parse_llm_score(raw_scores, tid), kw_scores.get(tid, _SEMANTIC_BASE_KW_SCORE))
+            for tid in chosen_ids
+        ])
+        cards = [
+            _build_card(
+                display_query,
+                rank,
+                tech_by_id[tid],
+                lib,
+                _reason_text(reasons, tid),
+                score,
+                match_source="llm" if tid in coarse_ids else "llm_semantic",
+            )
+            for rank, (tid, score) in enumerate(zip(chosen_ids, fused_scores), start=1)
+        ]
+        final_res = {"query": display_query, "message": None, "match_mode": "llm", "cards": cards}
 
-    coarse_ids = {tech["id"] for tech in coarse_candidates}
-    tech_by_id = {tech["id"]: tech for tech in all_candidates}
-    fused_scores = _enforce_descending_scores([
-        _fuse_match_score(_parse_llm_score(raw_scores, tid), kw_scores.get(tid, _SEMANTIC_BASE_KW_SCORE))
-        for tid in chosen_ids
-    ])
-    cards = [
-        _build_card(
-            display_query,
-            rank,
-            tech_by_id[tid],
+    if cache_key is not None and not settings.mock_ai and final_res["match_mode"] in ("llm", "none"):
+        _cache_set(cache_key, final_res)
+
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    _log_completion(
+        elapsed_ms,
+        prompt_chars,
+        coarse_count,
+        semantic_count,
+        final_res["match_mode"],
+        cache_hit=False,
+    )
+    return final_res
+
+
+def _prepare_recommend(
+    query: str,
+    lib: dict,
+    tags: list[str] | None = None,
+) -> tuple[dict | None, dict | None]:
+    """执行前置守卫、计数、缓存命中检查、粗排与候选集准备。
+
+    返回 (immediate_result, llm_context):
+    - 若无需调用真实 LLM(空查询 / 缓存命中 / MOCK 模式 / 纯符号 / 空库), 返回 (result, None);
+    - 若需调用真实 LLM, 返回 (None, ctx), 供 recommend() 与 recommend_stream() 共用。
+    """
+    start = time.perf_counter()
+    selected_tags = _clean_tags(tags)
+    q = (query or "").strip()
+    display_query = q or "、".join(selected_tags)
+
+    # 业务层守卫:空查询且无标签直接拒答,堵住绕过 Pydantic 校验的调用面
+    if not q and not selected_tags:
+        res = {"query": query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        _log_completion(elapsed_ms, 0, 0, 0, "none", cache_hit=False)
+        return res, None
+
+    bump_search()
+
+    cache_key = None if settings.mock_ai else _cache_key(q, selected_tags, lib)
+    if cache_key is not None:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            cached["query"] = display_query
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            _log_completion(elapsed_ms, 0, 0, 0, cached["match_mode"], cache_hit=True)
+            return cached, None
+
+    # 无额外标签时按双参调用 _coarse_candidates,兼容既有单测对 2/3 参签名的 monkeypatch
+    coarse_candidates = (
+        _coarse_candidates(q, lib, tags=selected_tags)
+        if selected_tags
+        else _coarse_candidates(q, lib)
+    )
+    kw_scores = _normalize_kw_scores(coarse_candidates, q, selected_tags)
+
+    if settings.mock_ai:
+        if not coarse_candidates:
+            res = {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
+        else:
+            cards = _build_coarse_top3_cards(
+                display_query,
+                coarse_candidates,
+                kw_scores,
+                lib,
+                match_source="coarse",
+            )
+            res = {"query": display_query, "message": None, "match_mode": "coarse", "cards": cards}
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        _log_completion(elapsed_ms, 0, len(coarse_candidates), 0, res["match_mode"], cache_hit=False)
+        return res, None
+
+    if not coarse_candidates and not selected_tags and not _MEANINGFUL_CHAR_RE.search(q):
+        res = {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        _log_completion(elapsed_ms, 0, 0, 0, "none", cache_hit=False)
+        return res, None
+
+    semantic_candidates = _semantic_supplement_candidates(lib, coarse_candidates)
+    all_candidates = [*coarse_candidates, *semantic_candidates]
+    if not all_candidates:
+        res = {"query": display_query, "message": _NO_MATCH_MESSAGE, "match_mode": "none", "cards": []}
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        _log_completion(elapsed_ms, 0, 0, 0, "none", cache_hit=False)
+        return res, None
+
+    return None, {
+        "q": q,
+        "display_query": display_query,
+        "selected_tags": selected_tags,
+        "coarse_candidates": coarse_candidates,
+        "semantic_candidates": semantic_candidates,
+        "all_candidates": all_candidates,
+        "kw_scores": kw_scores,
+        "lib": lib,
+        "cache_key": cache_key,
+        "start": start,
+    }
+
+
+async def recommend(query: str, lib: dict, tags: list[str] | None = None) -> dict:
+    immediate, ctx = _prepare_recommend(query, lib, tags)
+    if immediate is not None:
+        return immediate
+    assert ctx is not None
+    return await _run_llm_recommend(**ctx)
+
+
+async def recommend_stream(
+    query: str,
+    lib: dict,
+    tags: list[str] | None = None,
+) -> AsyncIterator[str]:
+    """两阶段渐进式 SSE 推荐流:粗排结果立即推送,推理期间保活,LLM 完成后推送最终结果。"""
+    immediate, ctx = _prepare_recommend(query, lib, tags)
+    if immediate is not None:
+        yield _format_sse("final", immediate)
+        return
+    assert ctx is not None
+
+    coarse_cards = (
+        _build_coarse_top3_cards(
+            ctx["display_query"],
+            ctx["coarse_candidates"],
+            ctx["kw_scores"],
             lib,
-            _reason_text(reasons, tid),
-            score,
-            match_source="llm" if tid in coarse_ids else "llm_semantic",
+            match_source="coarse",
         )
-        for rank, (tid, score) in enumerate(zip(chosen_ids, fused_scores), start=1)
-    ]
-    return {"query": display_query, "message": None, "match_mode": "llm", "cards": cards}
+        if ctx["coarse_candidates"]
+        else []
+    )
+    yield _format_sse(
+        "coarse",
+        {
+            "query": ctx["display_query"],
+            "message": None,
+            "match_mode": "coarse",
+            "cards": coarse_cards,
+            "refining": True,
+        },
+    )
+
+    task = asyncio.create_task(_run_llm_recommend(**ctx))
+    task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=_SSE_KEEPALIVE_INTERVAL)
+            if not done:
+                yield ": ping\n\n"
+        final_res = task.result()
+    except BaseException:
+        if not task.done():
+            task.cancel()
+        raise
+    yield _format_sse("final", final_res)
 
 
 def _reason_text(reasons: dict, tid: str) -> str | None:

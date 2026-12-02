@@ -7,6 +7,7 @@ INNOVATION_LLM_CONFIG_FILE 指向临时文件隔离。settings 单例在每次
 
 import ipaddress
 import json
+import math
 import os
 import threading
 from pathlib import Path
@@ -21,12 +22,28 @@ _FIELDS = (
     "llm_model",
     "llm_verify_ssl",
     "llm_proxy_mode",
+    "llm_timeout_seconds",
     "vision_base_url",
     "vision_api_key",
     "vision_model",
 )
 
 _VALID_PROXY_MODES = frozenset({"auto", "direct", "system"})
+_MIN_LLM_TIMEOUT_SECONDS = 10.0
+_MAX_LLM_TIMEOUT_SECONDS = 120.0
+_DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
+
+
+def _parse_timeout_seconds(value) -> float:
+    if isinstance(value, bool):
+        raise ValueError("单次请求超时必须为 10 到 120 之间的数字")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("单次请求超时必须为 10 到 120 之间的数字") from exc
+    if not math.isfinite(parsed) or parsed < _MIN_LLM_TIMEOUT_SECONDS or parsed > _MAX_LLM_TIMEOUT_SECONDS:
+        raise ValueError("单次请求超时需在 10 到 120 秒之间")
+    return parsed
 
 # 并发保存串行化:防止两个保存请求交错写坏配置文件
 _SAVE_LOCK = threading.Lock()
@@ -221,7 +238,13 @@ def load_runtime() -> dict:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {field: data[field] for field in _FIELDS if field in data}
+    loaded = {field: data[field] for field in _FIELDS if field in data}
+    if "llm_timeout_seconds" in loaded:
+        try:
+            loaded["llm_timeout_seconds"] = _parse_timeout_seconds(loaded["llm_timeout_seconds"])
+        except ValueError:
+            loaded.pop("llm_timeout_seconds", None)
+    return loaded
 
 
 def effective_settings() -> dict:
@@ -308,6 +331,15 @@ def save_runtime(cfg: dict) -> dict:
     if proxy_mode not in _VALID_PROXY_MODES:
         raise ValueError("LLM 代理策略仅支持 auto / direct / system")
 
+    raw_timeout = cfg.get("llm_timeout_seconds")
+    if raw_timeout is None:
+        try:
+            timeout_seconds = _parse_timeout_seconds(eff.get("llm_timeout_seconds"))
+        except ValueError:
+            timeout_seconds = _DEFAULT_LLM_TIMEOUT_SECONDS
+    else:
+        timeout_seconds = _parse_timeout_seconds(raw_timeout)
+
     merged = {
         "mock_ai": bool(cfg["mock_ai"]) if cfg.get("mock_ai") is not None else eff["mock_ai"],
         "llm_base_url": merge("llm_base_url").strip(),
@@ -319,6 +351,7 @@ def save_runtime(cfg: dict) -> dict:
             else bool(eff["llm_verify_ssl"])
         ),
         "llm_proxy_mode": proxy_mode,
+        "llm_timeout_seconds": timeout_seconds,
         "vision_base_url": merge("vision_base_url").strip(),
         "vision_api_key": merge("vision_api_key").strip(),
         "vision_model": merge("vision_model").strip(),

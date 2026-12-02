@@ -85,6 +85,7 @@ class LlmConfigPayload(BaseModel):
     llm_model: str | None = None
     llm_verify_ssl: bool | None = None
     llm_proxy_mode: Literal["auto", "direct", "system"] | None = None
+    llm_timeout_seconds: float | None = Field(default=None, ge=10, le=120)
     clear_api_key: bool = False  # 显式吊销已配置密钥(误配/泄露时使用)
     # PPT 视觉模型(可选):base_url/api_key 留空时默认复用上方主模型配置
     vision_base_url: str | None = None
@@ -275,6 +276,7 @@ def _llm_config_response() -> dict:
         "llm_model": eff["llm_model"],
         "llm_verify_ssl": bool(eff["llm_verify_ssl"]),
         "llm_proxy_mode": eff["llm_proxy_mode"] or "auto",
+        "llm_timeout_seconds": float(eff["llm_timeout_seconds"]),
         "vision_base_url": eff["vision_base_url"],
         "vision_api_key": runtime_config.masked_key(eff["vision_api_key"]),
         "vision_api_key_set": bool(eff["vision_api_key"]),

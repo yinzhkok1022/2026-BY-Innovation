@@ -4,9 +4,10 @@ import re
 from typing import Literal
 
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from app.chat import chat_reply
+from app.chat import chat_reply, chat_reply_stream
 from app.data_store import load_library
 
 router = APIRouter()
@@ -49,3 +50,20 @@ async def api_chat(body: ChatRequest):
         lib,
     )
     return {"reply": reply}
+
+
+@router.post("/api/chat/stream")
+async def api_chat_stream(body: ChatRequest):
+    lib = load_library()
+    return StreamingResponse(
+        chat_reply_stream(
+            [message.model_dump() for message in body.messages],
+            body.tech_id,
+            lib,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

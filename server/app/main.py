@@ -7,13 +7,13 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from app import auth, llm, runtime_config
 from app.config import settings
 from app.data_store import load_library
 from app.llm import LLMError
-from app.recommend import recommend
+from app.recommend import recommend, recommend_stream
 from app.routers import admin, chat, library, tech
 from app.schemas import RecommendRequest, RecommendResponse
 
@@ -95,6 +95,18 @@ async def access_log(request: Request, call_next):
 @app.post("/api/recommend", response_model=RecommendResponse)
 async def api_recommend(body: RecommendRequest):
     return await recommend(body.query, load_library(), tags=body.tags)
+
+
+@app.post("/api/recommend/stream")
+async def api_recommend_stream(body: RecommendRequest):
+    return StreamingResponse(
+        recommend_stream(body.query, load_library(), tags=body.tags),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/api/health")

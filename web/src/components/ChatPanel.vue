@@ -11,7 +11,7 @@ const isComposing = ref(false)
 const QUICK_ASKS = [
   '这项技术能解决什么业务痛点？',
   '落地效果和推广情况如何？',
-  '想去展台交流应该找哪位专家？',
+  '想去展台交流应该找哪位现场专家？',
 ]
 
 async function scrollToBottom() {
@@ -19,7 +19,13 @@ async function scrollToBottom() {
   if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
 }
 
-watch(() => chat.messages.length, scrollToBottom)
+watch(
+  () => [
+    chat.messages.length,
+    chat.messages[chat.messages.length - 1]?.content?.length || 0,
+  ],
+  scrollToBottom,
+)
 watch(() => chat.visible, (v) => { if (v) scrollToBottom() })
 
 async function onSend() {
@@ -71,7 +77,7 @@ function sendQuick(text) {
 
       <div ref="listEl" class="chat-panel__list kiosk-scroll">
         <div v-if="chat.messages.length === 0" class="chat-panel__hint">
-          <p>你好！可以问我某项技术解决什么问题、适用场景，或去哪个展台找哪位专家交流~</p>
+          <p>你好！可以问我某项技术解决什么问题、适用场景，或去哪个展台找哪位现场专家交流~</p>
           <div class="chat-panel__quick">
             <button
               v-for="q in QUICK_ASKS"
@@ -92,13 +98,19 @@ function sendQuick(text) {
             msg.role === 'user' ? 'chat-bubble--user' : '',
             msg.role === 'assistant' ? 'chat-bubble--assistant' : '',
             msg.role === 'notice' ? 'chat-bubble--notice' : '',
+            chat.sending && chat.streamingContent && msg.role === 'assistant' && i === chat.messages.length - 1
+              ? 'chat-bubble--streaming'
+              : '',
           ]"
         >
           {{ msg.content }}
         </div>
-        <div v-if="chat.sending" class="chat-bubble chat-bubble--assistant chat-bubble--pending">
+        <div
+          v-if="chat.sending && !chat.streamingContent"
+          class="chat-bubble chat-bubble--assistant chat-bubble--pending"
+        >
           <span class="typing-dots" aria-hidden="true"><i /><i /><i /></span>
-          正在思考…
+          正在深度思考…
         </div>
       </div>
 
@@ -298,6 +310,23 @@ function sendQuick(text) {
   align-items: center;
   gap: 8px;
   color: var(--kiosk-text-2);
+}
+
+.chat-bubble--streaming::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: var(--kiosk-cyan);
+  animation: streamCursor 0.9s steps(2, start) infinite;
+}
+
+@keyframes streamCursor {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
 }
 
 .typing-dots {

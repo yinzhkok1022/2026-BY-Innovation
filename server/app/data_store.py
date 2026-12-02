@@ -93,6 +93,11 @@ def save_library(lib: dict) -> None:
     finally:
         for tmp in tmp_files.values():
             tmp.unlink(missing_ok=True)
+    try:
+        from app.recommend import clear_recommend_cache
+        clear_recommend_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def get_tech(lib: dict, tech_id: str):

@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     # 代理连接策略:auto(默认,固定 IP 与内网域名自动直连,公网域名跟随系统/环境代理且 502/503/代理失败时自动回退直连)
     # / direct(始终直连,忽略系统代理与 HTTP_PROXY) / system(始终跟随系统/环境代理)
     llm_proxy_mode: str = "auto"
+    # 单次 LLM 请求超时(秒,范围 10~120;推理模型如 MiniMax-M2.7 建议 45~60s,超时不重试)
+    llm_timeout_seconds: float = 45.0
 
     # PPT 导入专用视觉模型(可选;base_url/api_key 留空时自动复用主 LLM 配置)
     vision_base_url: str = ""

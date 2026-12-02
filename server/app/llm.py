@@ -2,21 +2,24 @@
 
 MOCK_AI=true 时所有函数直接返回预设结果,保证离线可演示;
 MOCK_AI=false 时按 OpenAI Chat Completions 协议真实调用:
-- 对 429/5xx/超时/连接错误做一次退避重试;
+- 对 429/5xx/非超时连接错误做一次退避重试(超时不重试,将完整预算交给单次请求);
 - 响应结构不符合约定时抛 LLMError,由上层降级或全局处理器兜底;
 - AsyncClient 进程内复用,lifespan 关闭时释放(main.py 调 aclose_client)。
 """
 
 import asyncio
 import base64
+import contextlib
 import contextvars
 import io
 import json
+import math
 import os
 import re
 import ssl
 import time
 import urllib.request
+from collections.abc import AsyncIterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -26,7 +29,7 @@ from PIL import Image
 from app.config import settings
 from app.runtime_config import is_direct_host_url
 
-_TIMEOUT_SECONDS = 30.0
+_TIMEOUT_SECONDS = 45.0
 _VISION_TIMEOUT_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 20.0
 _PROBE_MAX_TOKENS = 512
@@ -36,6 +39,24 @@ _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 _PROXY_FALLBACK_STATUS = {502, 503, 504}
 _PROBE_IMAGE_DATA_URL: str | None = None
 _PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+# 记录拒绝 response_format={"type": "json_object"} (HTTP 400/422) 的 (normalized_url, model) 对
+_JSON_OBJECT_UNSUPPORTED: set[tuple[str, str]] = set()
+
+
+def clear_capability_cache() -> None:
+    """清空模型能力探测缓存(如不支持 response_format=json_object 的记录)。"""
+    _JSON_OBJECT_UNSUPPORTED.clear()
+
+
+def _default_llm_timeout() -> float:
+    raw = getattr(settings, "llm_timeout_seconds", _TIMEOUT_SECONDS)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return _TIMEOUT_SECONDS
+    if not math.isfinite(val):
+        return _TIMEOUT_SECONDS
+    return max(10.0, min(120.0, val))
 
 
 class LLMError(RuntimeError):
@@ -92,10 +113,10 @@ def remaining_budget() -> float | None:
     return max(0.0, budget.deadline - time.monotonic())
 
 
-def _effective_call_timeout(requested_timeout: float | None) -> float | None:
+def _effective_call_timeout(requested_timeout: float | None) -> float:
     budget = _BUDGET_VAR.get()
     if budget is None:
-        return requested_timeout
+        return requested_timeout if requested_timeout is not None else _default_llm_timeout()
     remaining = budget.deadline - time.monotonic()
     if remaining <= _MIN_CALL_TIMEOUT_SECONDS:
         raise LLMTimeoutError("LLM 请求超时(已达时间上限)")
@@ -293,6 +314,7 @@ def _is_ssl_error(exc: BaseException) -> bool:
 
 _THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
 _UNCLOSED_THINK_RE = re.compile(r"^\s*<think\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
+_CLOSE_THINK_RE = re.compile(r"</think\s*>", re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\s*(.*?)```", re.DOTALL)
 
 
@@ -301,6 +323,127 @@ def strip_think_tags(text: str) -> str:
     cleaned = _THINK_BLOCK_RE.sub("", text)
     cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
     return cleaned.strip()
+
+
+class _ThinkStripper:
+    """流式增量剥离 <think>...</think> 思考块的状态机,兼容跨 chunk 拆分的标签。"""
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+        self._emitted_any = False
+        self._strip_leading_ws = False
+
+    def _emit(self, text: str) -> str:
+        if not text:
+            return ""
+        if self._strip_leading_ws:
+            text = text.lstrip()
+            if not text:
+                return ""
+            self._strip_leading_ws = False
+        self._emitted_any = True
+        return text
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self._buf += chunk
+        out: list[str] = []
+
+        while self._buf:
+            if not self._in_think:
+                idx = self._buf.find("<")
+                if idx == -1:
+                    emitted = self._emit(self._buf)
+                    if emitted:
+                        out.append(emitted)
+                    self._buf = ""
+                    break
+                if idx > 0:
+                    emitted = self._emit(self._buf[:idx])
+                    if emitted:
+                        out.append(emitted)
+                    self._buf = self._buf[idx:]
+
+                lower = self._buf.lower()
+                if len(lower) < 6:
+                    if "<think".startswith(lower):
+                        break
+                    emitted = self._emit("<")
+                    if emitted:
+                        out.append(emitted)
+                    self._buf = self._buf[1:]
+                    continue
+
+                if not lower.startswith("<think"):
+                    emitted = self._emit("<")
+                    if emitted:
+                        out.append(emitted)
+                    self._buf = self._buf[1:]
+                    continue
+
+                if len(lower) == 6:
+                    break
+
+                ch = lower[6]
+                if ch == ">":
+                    self._in_think = True
+                    self._buf = self._buf[7:]
+                    continue
+                if ch.isspace():
+                    end_gt = self._buf.find(">", 7)
+                    if end_gt != -1:
+                        self._in_think = True
+                        self._buf = self._buf[end_gt + 1:]
+                        continue
+                    if len(self._buf) <= 256:
+                        break
+                    emitted = self._emit("<")
+                    if emitted:
+                        out.append(emitted)
+                    self._buf = self._buf[1:]
+                    continue
+
+                # 如 <thinking> 等非 <think> 标签,原样放行 '<'
+                emitted = self._emit("<")
+                if emitted:
+                    out.append(emitted)
+                self._buf = self._buf[1:]
+            else:
+                match = _CLOSE_THINK_RE.search(self._buf)
+                if match is not None:
+                    self._in_think = False
+                    self._buf = self._buf[match.end():]
+                    if not self._emitted_any:
+                        self._strip_leading_ws = True
+                    continue
+
+                last_lt = self._buf.rfind("<")
+                if last_lt == -1:
+                    self._buf = ""
+                else:
+                    tail = self._buf[last_lt:]
+                    lower_tail = tail.lower()
+                    if len(tail) <= 32 and (
+                        "</think".startswith(lower_tail)
+                        or (lower_tail.startswith("</think") and tail[7:].isspace())
+                    ):
+                        self._buf = tail
+                    else:
+                        self._buf = ""
+                break
+
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._in_think:
+            # 未闭合的思考块直接丢弃,不向用户透出思考内容
+            self._buf = ""
+            return ""
+        rem = self._buf
+        self._buf = ""
+        return self._emit(rem)
 
 
 def _extract_json_object(text: str) -> str | None:
@@ -372,6 +515,14 @@ def _probe_image_data_url() -> str:
     return _PROBE_IMAGE_DATA_URL
 
 
+def _capability_key(base_url: str | None, model: str | None) -> tuple[str, str]:
+    target_url = _chat_completions_url(
+        base_url if base_url is not None else settings.llm_base_url
+    ).lower()
+    target_model = (model if model is not None else settings.llm_model).strip().lower()
+    return (target_url, target_model)
+
+
 async def complete_json(
     system: str,
     user: str | list[dict],
@@ -391,28 +542,10 @@ async def complete_json(
     ]
     is_multimodal = isinstance(user, list)
     effective_timeout = timeout if timeout is not None else (
-        _VISION_TIMEOUT_SECONDS if is_multimodal else None
+        max(_VISION_TIMEOUT_SECONDS, _default_llm_timeout()) if is_multimodal else None
     )
-    try:
-        content = await _chat(
-            messages=messages,
-            response_format={"type": "json_object"},
-            base_url=base_url,
-            api_key=api_key,
-            model=model,
-            timeout=effective_timeout,
-        )
-    except LLMTimeoutError:
-        # 超时/预算耗尽时不再退回普通模式重复等待,直接交给上层降级
-        raise
-    except LLMError as exc:
-        # 部分自部署模型/视觉模型不支持 response_format=json_object(常返回 HTTP 400/422),
-        # 在仍有剩余预算时自动退回普通模式再试一次
-        msg = str(exc)
-        can_fallback = is_multimodal or ("HTTP 400" in msg) or ("HTTP 422" in msg)
-        rem = remaining_budget()
-        if not can_fallback or (rem is not None and rem <= _MIN_CALL_TIMEOUT_SECONDS):
-            raise
+    cap_key = _capability_key(base_url, model)
+    if cap_key in _JSON_OBJECT_UNSUPPORTED:
         content = await _chat(
             messages=messages,
             response_format=None,
@@ -421,6 +554,38 @@ async def complete_json(
             model=model,
             timeout=effective_timeout,
         )
+    else:
+        try:
+            content = await _chat(
+                messages=messages,
+                response_format={"type": "json_object"},
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                timeout=effective_timeout,
+            )
+        except LLMTimeoutError:
+            # 超时/预算耗尽时不再退回普通模式重复等待,直接交给上层降级
+            raise
+        except LLMError as exc:
+            # 部分自部署模型/视觉模型不支持 response_format=json_object(常返回 HTTP 400/422),
+            # 缓存结果避免后续浪费往返,并在仍有剩余预算时自动退回普通模式再试一次
+            msg = str(exc)
+            rejected_json_format = ("HTTP 400" in msg) or ("HTTP 422" in msg)
+            if rejected_json_format:
+                _JSON_OBJECT_UNSUPPORTED.add(cap_key)
+            can_fallback = is_multimodal or rejected_json_format
+            rem = remaining_budget()
+            if not can_fallback or (rem is not None and rem <= _MIN_CALL_TIMEOUT_SECONDS):
+                raise
+            content = await _chat(
+                messages=messages,
+                response_format=None,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                timeout=effective_timeout,
+            )
     try:
         parsed = json.loads(_strip_json_fence(content))
     except (json.JSONDecodeError, TypeError, AttributeError) as exc:
@@ -435,6 +600,175 @@ async def chat_text(messages: list[dict], mock: str) -> str:
     if settings.mock_ai:
         return mock
     return await _chat(messages=messages)
+
+
+async def _open_stream_with_budget(
+    client: httpx.AsyncClient,
+    url: str,
+    stream_kwargs: dict,
+    fallback_timeout: float,
+):
+    rem = remaining_budget()
+    if rem is not None:
+        if rem <= _MIN_CALL_TIMEOUT_SECONDS:
+            raise LLMTimeoutError("LLM 请求超时(已达时间上限)")
+        wall_limit = rem + min(0.05, rem * 0.25)
+    else:
+        wall_limit = fallback_timeout + 0.05
+    cm = client.stream("POST", url, **stream_kwargs)
+    resp = await asyncio.wait_for(cm.__aenter__(), timeout=wall_limit)
+    return cm, resp
+
+
+async def chat_text_stream(
+    messages: list[dict],
+    mock: str,
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    timeout: float | None = None,
+) -> AsyncIterator[str]:
+    """流式对话补全(SSE);MOCK 模式直接产出 mock,真实模式实时剥离 <think> 块并流式输出可见文本。"""
+    if settings.mock_ai:
+        yield mock
+        return
+
+    target_url = _chat_completions_url(base_url if base_url is not None else settings.llm_base_url)
+    target_key = api_key if api_key is not None else settings.llm_api_key
+    target_model = model if model is not None else settings.llm_model
+    effective_timeout = _effective_call_timeout(timeout)
+    stream_timeout = httpx.Timeout(
+        connect=min(10.0, effective_timeout),
+        read=effective_timeout,
+        write=min(10.0, effective_timeout),
+        pool=min(10.0, effective_timeout),
+    )
+    payload: dict = {
+        "model": target_model,
+        "messages": messages,
+        "stream": True,
+    }
+    stream_kwargs: dict = {
+        "json": payload,
+        "headers": {
+            "Authorization": f"Bearer {target_key}",
+            "Accept": "text/event-stream",
+        },
+        "follow_redirects": False,  # 凭据不随重定向外带
+        "timeout": stream_timeout,
+    }
+
+    mode = _effective_proxy_mode()
+    client = _select_client(target_url, proxy_mode=mode)
+    used_proxy = bool(getattr(client, "_trust_env", True)) and _has_active_proxy()
+    can_fallback_direct = (
+        _get_client is _DEFAULT_GET_CLIENT
+        and mode == "auto"
+        and used_proxy
+    )
+
+    cm = None
+    resp = None
+    try:
+        try:
+            cm, resp = await _open_stream_with_budget(
+                client, target_url, stream_kwargs, effective_timeout
+            )
+        except (httpx.ProxyError, httpx.ConnectError):
+            if not can_fallback_direct:
+                raise
+            rem = remaining_budget()
+            if rem is not None and rem <= _MIN_CALL_TIMEOUT_SECONDS:
+                raise
+            direct_client = _select_client(target_url, force_trust_env=False)
+            cm, resp = await _open_stream_with_budget(
+                direct_client, target_url, stream_kwargs, effective_timeout
+            )
+        else:
+            if can_fallback_direct and resp.status_code in _PROXY_FALLBACK_STATUS:
+                rem = remaining_budget()
+                if rem is None or rem > _MIN_CALL_TIMEOUT_SECONDS:
+                    direct_client = _select_client(target_url, force_trust_env=False)
+                    try:
+                        direct_cm, direct_resp = await _open_stream_with_budget(
+                            direct_client, target_url, stream_kwargs, effective_timeout
+                        )
+                    except (httpx.HTTPError, TimeoutError, LLMTimeoutError):
+                        pass
+                    else:
+                        await cm.__aexit__(None, None, None)
+                        cm, resp = direct_cm, direct_resp
+
+        resp.raise_for_status()
+
+        stripper = _ThinkStripper()
+        emitted_non_ws = False
+        lines_iter = resp.aiter_lines()
+        while True:
+            rem = remaining_budget()
+            if rem is not None:
+                if rem <= 0:
+                    raise LLMTimeoutError("LLM 流式响应超时(已达时间上限)")
+                line_timeout = rem
+            else:
+                line_timeout = effective_timeout
+            try:
+                line = await asyncio.wait_for(anext(lines_iter), timeout=line_timeout)
+            except StopAsyncIteration:
+                break
+            if not line or line.startswith(":"):
+                continue
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str:
+                continue
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+            except ValueError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            choices = chunk.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            first = choices[0]
+            if not isinstance(first, dict):
+                continue
+            delta = first.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            piece = delta.get("content")
+            if not isinstance(piece, str) or not piece:
+                continue
+            visible = stripper.feed(piece)
+            if visible:
+                if visible.strip():
+                    emitted_non_ws = True
+                yield visible
+
+        tail = stripper.flush()
+        if tail:
+            if tail.strip():
+                emitted_non_ws = True
+            yield tail
+        if not emitted_non_ws:
+            raise LLMError("LLM 流式响应内容为空")
+    except httpx.HTTPStatusError as exc:
+        raise LLMError(f"LLM 服务返回 HTTP {exc.response.status_code}") from exc
+    except (httpx.TimeoutException, TimeoutError, LLMTimeoutError) as exc:
+        if isinstance(exc, LLMTimeoutError):
+            raise
+        raise LLMTimeoutError("LLM 流式响应超时") from exc
+    except httpx.TransportError as exc:
+        raise LLMError("LLM 流式连接失败") from exc
+    finally:
+        if cm is not None:
+            with contextlib.suppress(BaseException):
+                await cm.__aexit__(None, None, None)
 
 
 async def _chat_once(
@@ -492,9 +826,7 @@ async def _chat(
     timeout: float | None = None,
 ) -> str:
     last_exc: Exception | None = None
-    attempts_made = 0
     for attempt in range(2):
-        attempts_made += 1
         try:
             return await _chat_once(
                 messages,
@@ -504,21 +836,23 @@ async def _chat(
                 model=model,
                 timeout=timeout,
             )
+        except (httpx.TimeoutException, TimeoutError, LLMTimeoutError) as exc:
+            # 超时不重试:将完整超时预算留给单次请求(适配慢推理模型如 MiniMax-M2.7)
+            if isinstance(exc, LLMTimeoutError):
+                raise
+            raise LLMTimeoutError("LLM 服务响应超时") from exc
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if status not in _RETRYABLE_STATUS:
                 raise LLMError(f"LLM 服务返回 HTTP {status}") from exc
             last_exc = exc
-        except (httpx.TimeoutException, TimeoutError, LLMTimeoutError, httpx.TransportError) as exc:
+        except httpx.TransportError as exc:
             last_exc = exc
         if attempt == 0:
             rem = remaining_budget()
             if rem is not None and rem <= _RETRY_BACKOFF_SECONDS + _MIN_CALL_TIMEOUT_SECONDS:
                 break
             await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
-    if _is_timeout_exception(last_exc):
-        suffix = "(已重试)" if attempts_made > 1 else ""
-        raise LLMTimeoutError(f"LLM 服务响应超时{suffix}") from last_exc
     raise LLMError("LLM 服务暂时不可用(已重试)") from last_exc
 
 

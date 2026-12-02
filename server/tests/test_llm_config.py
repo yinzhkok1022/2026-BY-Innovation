@@ -14,7 +14,8 @@ def isolated_config(tmp_path, monkeypatch):
     monkeypatch.setenv("INNOVATION_LLM_CONFIG_FILE", str(tmp_path / "llm.json"))
     for field in (
         "mock_ai", "llm_base_url", "llm_api_key", "llm_model",
-        "llm_allow_private_network", "llm_allowed_hosts", "llm_verify_ssl", "llm_proxy_mode",
+        "llm_allow_private_network", "llm_allowed_hosts", "llm_verify_ssl",
+        "llm_proxy_mode", "llm_timeout_seconds",
         "vision_base_url", "vision_api_key", "vision_model",
     ):
         monkeypatch.setattr(settings, field, getattr(settings, field))
@@ -341,6 +342,7 @@ async def test_complete_json_text_retries_without_json_mode_on_400(monkeypatch):
     import httpx
     from app import llm
 
+    llm.clear_capability_cache()
     monkeypatch.setattr(settings, "mock_ai", False)
     monkeypatch.setattr(settings, "llm_base_url", "http://10.10.20.30:8000/v1")
     monkeypatch.setattr(settings, "llm_api_key", "EMPTY")
@@ -623,5 +625,52 @@ async def test_probe_connection_with_image_sends_multimodal_payload(monkeypatch)
     content = sent_payloads[0]["messages"][0]["content"]
     assert isinstance(content, list)
     assert any(b.get("type") == "image_url" and b["image_url"]["url"].startswith("data:image/png;base64,") for b in content)
+
+
+async def test_llm_timeout_seconds_persistence_and_validation(client, isolated_config, admin_headers, monkeypatch):
+    """单次请求超时支持热保存、持久化、重启恢复、部分更新保留与 [10, 120] 校验。"""
+    # 默认值为 45.0
+    initial = (await client.get("/api/admin/llm-config", headers=admin_headers)).json()
+    assert initial["llm_timeout_seconds"] == 45.0
+
+    # 保存 60 秒并持久化
+    resp = await client.post("/api/admin/llm-config", json={
+        **REAL_PAYLOAD,
+        "llm_timeout_seconds": 60,
+    }, headers=admin_headers)
+    assert resp.status_code == 200
+    assert resp.json()["llm_timeout_seconds"] == 60.0
+    assert settings.llm_timeout_seconds == 60.0
+    saved = json.loads(isolated_config.read_text(encoding="utf-8"))
+    assert saved["llm_timeout_seconds"] == 60.0
+
+    # 未传 llm_timeout_seconds 的部分更新应保留已保存的 60.0
+    resp2 = await client.post("/api/admin/llm-config", json={"mock_ai": True}, headers=admin_headers)
+    assert resp2.status_code == 200
+    assert resp2.json()["llm_timeout_seconds"] == 60.0
+    assert settings.llm_timeout_seconds == 60.0
+
+    # 模拟重启后恢复
+    monkeypatch.setattr(settings, "llm_timeout_seconds", 45.0)
+    runtime_config.apply_runtime_on_startup()
+    assert settings.llm_timeout_seconds == 60.0
+
+    # API 越界校验 (Pydantic 422)
+    for bad in (5, 9.9, 120.1, 300):
+        r_bad = await client.post(
+            "/api/admin/llm-config",
+            json={"llm_timeout_seconds": bad},
+            headers=admin_headers,
+        )
+        assert r_bad.status_code == 422, bad
+
+    # runtime_config.save_runtime 直接校验边界与非数值/bool/NaN
+    for bad in (9.5, 121, True, False, "abc", float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            runtime_config.save_runtime({"llm_timeout_seconds": bad})
+
+    # 磁盘损坏值被 load_runtime 忽略,不影响启动
+    isolated_config.write_text(json.dumps({"llm_timeout_seconds": 999}), encoding="utf-8")
+    assert "llm_timeout_seconds" not in runtime_config.load_runtime()
 
 

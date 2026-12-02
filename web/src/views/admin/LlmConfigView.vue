@@ -10,6 +10,7 @@ const form = reactive({
   llm_model: '',
   llm_verify_ssl: true,
   llm_proxy_mode: 'auto',
+  llm_timeout_seconds: 45,
   vision_base_url: '',
   vision_api_key: '',
   vision_model: '',
@@ -33,6 +34,8 @@ function applyConfigResponse(cfg) {
   form.llm_model = cfg.llm_model || ''
   form.llm_verify_ssl = cfg.llm_verify_ssl !== false
   form.llm_proxy_mode = cfg.llm_proxy_mode || 'auto'
+  const timeoutVal = Number(cfg.llm_timeout_seconds)
+  form.llm_timeout_seconds = Number.isFinite(timeoutVal) ? timeoutVal : 45
   form.llm_api_key = '' // 密码框不回显,key 留空表示保留已配置值
   keySet.value = Boolean(cfg.llm_api_key_set)
   maskedKey.value = cfg.llm_api_key || ''
@@ -59,7 +62,11 @@ async function load() {
 async function onSave() {
   saving.value = true
   try {
-    const cfg = await saveLlmConfig({ ...form })
+    const timeoutVal = Number(form.llm_timeout_seconds)
+    const cfg = await saveLlmConfig({
+      ...form,
+      llm_timeout_seconds: Number.isFinite(timeoutVal) ? timeoutVal : 45,
+    })
     applyConfigResponse(cfg)
     ElMessage.success('配置已保存并立即生效')
   } catch (err) {
@@ -230,6 +237,16 @@ onMounted(load)
           </el-radio-group>
           <span class="llm-config-page__tip">自动：固定 IP 与内网域名直连，公网域名走系统代理（失败时自动尝试直连）</span>
         </el-form-item>
+        <el-form-item label="单次请求超时">
+          <el-input-number
+            v-model="form.llm_timeout_seconds"
+            :min="10"
+            :max="120"
+            :step="5"
+          />
+          <span class="llm-config-page__unit">秒</span>
+          <span class="llm-config-page__tip">推理模型（如 MiniMax-M2.7）建议设 45~60 秒；超时不重试，充分利用预算</span>
+        </el-form-item>
         <el-form-item>
           <el-button :loading="testing" :disabled="saving || loading" @click="onTest">测试连接</el-button>
         </el-form-item>
@@ -385,6 +402,12 @@ onMounted(load)
   border-radius: 16px;
   border-color: var(--border-subtle);
   box-shadow: var(--shadow-sm);
+}
+
+.llm-config-page__unit {
+  margin-left: 8px;
+  font-size: 13px;
+  color: var(--ink-600);
 }
 
 .llm-config-page__tip {

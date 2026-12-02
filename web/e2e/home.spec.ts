@@ -123,7 +123,7 @@ test('展馆速览抽屉支持浏览全部技术与切换展台平面图', async
 })
 
 test('界面明确区分 LLM 大模型精选与关键词粗排降级结果', async ({ page }) => {
-  await page.route('**/api/recommend', async (route) => {
+  await page.route(/\/api\/recommend(\/stream)?$/, async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',

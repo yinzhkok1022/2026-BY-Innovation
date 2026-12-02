@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { fetchBooths, fetchHotTags, fetchQuickPrompts, fetchTechs, recommend } from '../api'
+import { fetchBooths, fetchHotTags, fetchQuickPrompts, fetchTechs, recommendStream } from '../api'
+import { isAbortError } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import ChatPanel from '../components/ChatPanel.vue'
 import DemandInputPanel from '../components/DemandInputPanel.vue'
@@ -12,12 +13,16 @@ import { useVirtualKeyboard } from '../composables/useVirtualKeyboard'
 import { useChat } from '../stores/chat'
 import { applyQuickPrompt, buildMatchPayload, buildTagBuckets, canSubmitMatch, matchModeMeta } from '../utils/matchQuery'
 
+const DEFAULT_LOADING_SUBTITLE = '融合关键词粗排与大模型语义理解，为您锁定最契合的技术与展台'
+
 const chat = useChat()
 const { isKeyboardOpen } = useVirtualKeyboard()
 
 const query = ref('')
 const selectedTags = ref([])
 const matching = ref(false)
+const refining = ref(false)
+const loadingSubtitle = ref(DEFAULT_LOADING_SUBTITLE)
 const matchPhase = ref(1) // 1: 需求分析, 2: 智能匹配, 3: 推荐结果
 const searched = ref(false)
 const cards = ref([])
@@ -37,8 +42,15 @@ const exploreTab = ref('all')
 const exploreBoothId = ref('')
 
 let searchSeq = 0
-let skeletonTimer = null
 let phaseTimer = null
+let activeController = null
+
+function abortActiveStream() {
+  if (activeController) {
+    activeController.abort()
+    activeController = null
+  }
+}
 
 async function loadLibraryData() {
   loadError.value = false
@@ -61,7 +73,7 @@ async function loadLibraryData() {
 onMounted(loadLibraryData)
 
 onUnmounted(() => {
-  if (skeletonTimer) clearTimeout(skeletonTimer)
+  abortActiveStream()
   if (phaseTimer) clearTimeout(phaseTimer)
 })
 
@@ -94,11 +106,17 @@ const displayCards = computed(() => (searched.value ? cards.value : featuredCard
 const modeMeta = computed(() => (searched.value && cards.value.length > 0 ? matchModeMeta(matchMode.value) : null))
 
 const hasActiveState = computed(
-  () => searched.value || query.value.trim().length > 0 || selectedTags.value.length > 0,
+  () =>
+    searched.value ||
+    matching.value ||
+    refining.value ||
+    query.value.trim().length > 0 ||
+    selectedTags.value.length > 0,
 )
 
 const activeStep = computed(() => {
   if (matching.value) return matchPhase.value
+  if (refining.value) return 2
   if (searched.value) return 3
   return 1
 })
@@ -120,8 +138,13 @@ function clearQuery() {
 async function runMatch() {
   if (matching.value || !canSubmitMatch(query.value, selectedTags.value)) return
   const payload = buildMatchPayload(query.value, selectedTags.value)
+  abortActiveStream()
+  const controller = new AbortController()
+  activeController = controller
   const seq = ++searchSeq
   matching.value = true
+  refining.value = false
+  loadingSubtitle.value = DEFAULT_LOADING_SUBTITLE
   matchPhase.value = 1
   if (phaseTimer) clearTimeout(phaseTimer)
   phaseTimer = setTimeout(() => {
@@ -129,27 +152,64 @@ async function runMatch() {
   }, 240)
 
   try {
-    const [result] = await Promise.all([
-      recommend(payload.query, payload.tags),
-      new Promise((resolve) => {
-        skeletonTimer = setTimeout(resolve, 560)
-      }),
-    ])
-    if (seq !== searchSeq) return
-    cards.value = result.cards || []
-    message.value = result.message || ''
-    matchMode.value = result.match_mode || ''
-    searched.value = true
-    matchPhase.value = 3
+    await recommendStream(payload.query, payload.tags, {
+      signal: controller.signal,
+      onCoarse(data) {
+        if (seq !== searchSeq) return
+        if (phaseTimer) {
+          clearTimeout(phaseTimer)
+          phaseTimer = null
+        }
+        if (Array.isArray(data.cards) && data.cards.length > 0) {
+          cards.value = data.cards
+          searched.value = true
+          matching.value = false
+          refining.value = true
+          matchMode.value = 'refining'
+          message.value = ''
+          matchPhase.value = 2
+        } else if (data.refining) {
+          matching.value = true
+          refining.value = true
+          matchPhase.value = 2
+          loadingSubtitle.value = '字面粗排未命中，正在调用大模型全库语义匹配…'
+        }
+      },
+      onFinal(result) {
+        if (seq !== searchSeq) return
+        if (phaseTimer) {
+          clearTimeout(phaseTimer)
+          phaseTimer = null
+        }
+        cards.value = result.cards || []
+        message.value = result.message || ''
+        matchMode.value = result.match_mode || ''
+        searched.value = true
+        matching.value = false
+        refining.value = false
+        matchPhase.value = 3
+      },
+    })
   } catch (err) {
-    if (seq !== searchSeq) return
-    cards.value = []
-    message.value = err.message || '推荐服务暂时不可用，请稍后重试'
-    matchMode.value = 'none'
-    searched.value = true
-    matchPhase.value = 3
+    if (seq !== searchSeq || isAbortError(err) || controller.signal.aborted) return
+    if (refining.value && searched.value && cards.value.length > 0) {
+      // 粗排卡片已展示时若流意外中断,保留粗排结果并提示降级,不清空页面
+      matchMode.value = 'coarse_fallback'
+      message.value = 'AI 深度匹配暂未完成，当前展示关键词粗排结果'
+      matchPhase.value = 3
+    } else {
+      cards.value = []
+      message.value = err.message || '推荐服务暂时不可用，请稍后重试'
+      matchMode.value = 'none'
+      searched.value = true
+      matchPhase.value = 3
+    }
   } finally {
-    if (seq === searchSeq) matching.value = false
+    if (activeController === controller) activeController = null
+    if (seq === searchSeq) {
+      matching.value = false
+      refining.value = false
+    }
   }
 }
 
@@ -170,13 +230,15 @@ function pickTagAndMatch(tag) {
 }
 
 function resetKiosk() {
+  abortActiveStream()
   searchSeq += 1
-  if (skeletonTimer) clearTimeout(skeletonTimer)
   if (phaseTimer) clearTimeout(phaseTimer)
   query.value = ''
   selectedTags.value = []
   searched.value = false
   matching.value = false
+  refining.value = false
+  loadingSubtitle.value = DEFAULT_LOADING_SUBTITLE
   matchPhase.value = 1
   cards.value = []
   message.value = ''
@@ -247,7 +309,16 @@ function openTechFromExplore(techId) {
             <span>需求分析</span>
           </li>
           <li :class="['stepper__line', { 'stepper__line--lit': activeStep >= 2 }]" aria-hidden="true" />
-          <li :class="['stepper__item', { 'stepper__item--done': activeStep >= 2, 'stepper__item--active': activeStep === 2 }]">
+          <li
+            :class="[
+              'stepper__item',
+              {
+                'stepper__item--done': activeStep >= 2,
+                'stepper__item--active': activeStep === 2,
+                'stepper__item--refining': refining && !matching,
+              },
+            ]"
+          >
             <span class="stepper__dot"><AppIcon name="check" :size="13" /></span>
             <span>智能匹配</span>
           </li>
@@ -260,8 +331,8 @@ function openTechFromExplore(techId) {
 
         <!-- 结果主标题区 -->
         <header class="results-head">
-          <div :class="['results-head__check', { 'results-head__check--spin': matching }]" aria-hidden="true">
-            <AppIcon :name="matching ? 'spark' : 'check'" :size="24" />
+          <div :class="['results-head__check', { 'results-head__check--spin': matching || refining }]" aria-hidden="true">
+            <AppIcon :name="matching || refining ? 'spark' : 'check'" :size="24" />
           </div>
           <div class="results-head__text">
             <h2 v-if="matching">正在分析需求并智能匹配成果库…</h2>
@@ -274,7 +345,7 @@ function openTechFromExplore(techId) {
               精选 <span class="results-head__num">{{ featuredCards.length }}</span> 个热门创新成果
             </h2>
 
-            <p v-if="matching">融合关键词粗排与大模型语义理解，为您锁定最契合的技术与展台</p>
+            <p v-if="matching">{{ loadingSubtitle || DEFAULT_LOADING_SUBTITLE }}</p>
             <div v-else-if="searched && cards.length > 0" class="results-head__subrow">
               <span
                 v-if="modeMeta"
@@ -498,6 +569,10 @@ function openTechFromExplore(techId) {
   box-shadow: 0 0 16px rgba(34, 211, 238, 0.72);
 }
 
+.stepper__item--refining .stepper__dot {
+  animation: pulseGlow 1.5s ease-in-out infinite;
+}
+
 .stepper__line {
   width: clamp(44px, 5vw, 96px);
   height: 2px;
@@ -591,6 +666,25 @@ function openTechFromExplore(techId) {
   font-weight: 700;
   letter-spacing: 0.3px;
   white-space: nowrap;
+}
+
+.match-mode-badge--refining {
+  color: #a5f3fc;
+  background: linear-gradient(95deg, rgba(14, 165, 233, 0.24) 0%, rgba(99, 102, 241, 0.34) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.62);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.28);
+  animation: refiningPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes refiningPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.24);
+  }
+  50% {
+    opacity: 0.78;
+    box-shadow: 0 0 20px rgba(99, 102, 241, 0.48);
+  }
 }
 
 .match-mode-badge--llm {

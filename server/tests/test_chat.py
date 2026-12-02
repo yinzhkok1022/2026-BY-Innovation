@@ -262,3 +262,157 @@ async def test_chat_llm_timeout_returns_fallback_within_budget(client, monkeypat
     assert resp.status_code == 200
     assert "暂时不可用" in resp.json()["reply"]
 
+
+def _parse_sse(raw: str) -> tuple[list[str], list[tuple[str, dict]]]:
+    import json
+
+    comments: list[str] = []
+    events: list[tuple[str, dict]] = []
+    for block in raw.split("\n\n"):
+        block = block.strip()
+        if not block:
+            continue
+        lines = block.splitlines()
+        if all(line.startswith(":") for line in lines):
+            comments.extend(lines)
+            continue
+        event_name = ""
+        data_lines: list[str] = []
+        for line in lines:
+            if line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if event_name and data_lines:
+            events.append((event_name, json.loads("\n".join(data_lines))))
+    return comments, events
+
+
+async def test_chat_stream_mock_mode(client):
+    """MOCK 模式下 POST /api/chat/stream 返回标准 SSE delta + done 事件。"""
+    resp = await client.post("/api/chat/stream", json={
+        "messages": [{"role": "user", "content": "适用什么场景?"}],
+        "tech_id": "T001",
+    })
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers["cache-control"] == "no-cache"
+    assert resp.headers["x-accel-buffering"] == "no"
+    _, events = _parse_sse(resp.text)
+    assert events[0][0] == "delta"
+    assert "自适应协作机器人系统" in events[0][1]["content"]
+    assert events[-1][0] == "done"
+    assert "自适应协作机器人系统" in events[-1][1]["reply"]
+    assert "fallback" not in events[-1][1]
+
+
+async def test_chat_stream_real_chunks_and_sanitization(client, monkeypatch):
+    """流式对话实时下发 delta 块,最终 done 事件对库外编号打码并保留库内编号。"""
+    from app import chat as chat_mod
+
+    async def fake_stream(messages, mock):
+        for piece in ("推荐看 ", "A12 展台的 T001，", "不要去 B99 展台。"):
+            yield piece
+
+    monkeypatch.setattr(chat_mod, "settings", Settings(mock_ai=False))
+    monkeypatch.setattr(chat_mod, "chat_text_stream", fake_stream)
+
+    resp = await client.post("/api/chat/stream", json={
+        "messages": [{"role": "user", "content": "介绍一下"}],
+        "tech_id": "T001",
+    })
+    assert resp.status_code == 200
+    _, events = _parse_sse(resp.text)
+    deltas = [data["content"] for ev, data in events if ev == "delta"]
+    assert deltas == ["推荐看 ", "A12 展台的 T001，", "不要去 B99 展台。"]
+    assert events[-1][0] == "done"
+    final_reply = events[-1][1]["reply"]
+    assert "A12" in final_reply and "T001" in final_reply
+    assert "B99" not in final_reply and "[已屏蔽]" in final_reply
+    assert "fallback" not in events[-1][1]
+
+
+async def test_chat_stream_keepalive_ping_does_not_abort_slow_stream(client, monkeypatch):
+    """等待首 token 期间定期下发 : ping 保活注释,且不得取消底层流式读取。"""
+    import asyncio
+    from app import chat as chat_mod
+
+    monkeypatch.setattr(chat_mod, "settings", Settings(mock_ai=False))
+    monkeypatch.setattr(chat_mod, "_SSE_KEEPALIVE_SECONDS", 0.03)
+
+    async def slow_first_token_stream(messages, mock):
+        await asyncio.sleep(0.08)
+        yield "思考完成后的回答"
+
+    monkeypatch.setattr(chat_mod, "chat_text_stream", slow_first_token_stream)
+    resp = await client.post("/api/chat/stream", json={
+        "messages": [{"role": "user", "content": "请分析"}],
+        "tech_id": "T001",
+    })
+    assert resp.status_code == 200
+    comments, events = _parse_sse(resp.text)
+    assert any(c.startswith(": ping") for c in comments)
+    assert events[-1] == ("done", {"reply": "思考完成后的回答"})
+
+
+async def test_chat_stream_fallback_on_timeout_error_and_empty(client, monkeypatch):
+    """流式对话遇超时、LLM 异常或空回复时平滑下发 fallback done 事件而不中断流。"""
+    import asyncio
+    from app import chat as chat_mod
+
+    monkeypatch.setattr(chat_mod, "settings", Settings(mock_ai=False))
+
+    # 1. 超时
+    monkeypatch.setattr(chat_mod, "_CHAT_LLM_TOTAL_TIMEOUT", 0.05)
+
+    async def hanging_stream(messages, mock):
+        await asyncio.sleep(2.0)
+        yield "unreachable"
+
+    monkeypatch.setattr(chat_mod, "chat_text_stream", hanging_stream)
+    r_timeout = await client.post("/api/chat/stream", json={"messages": [{"role": "user", "content": "q"}]})
+    assert r_timeout.status_code == 200
+    _, ev_timeout = _parse_sse(r_timeout.text)
+    assert ev_timeout[-1][0] == "done"
+    assert ev_timeout[-1][1]["fallback"] is True
+    assert "暂时不可用" in ev_timeout[-1][1]["reply"]
+
+    # 恢复默认超时
+    monkeypatch.setattr(chat_mod, "_CHAT_LLM_TOTAL_TIMEOUT", chat_mod._DEFAULT_CHAT_LLM_TOTAL_TIMEOUT)
+
+    # 2. LLMError
+    async def boom_stream(messages, mock):
+        raise LLMError("网关 502")
+        yield ""
+
+    monkeypatch.setattr(chat_mod, "chat_text_stream", boom_stream)
+    r_err = await client.post("/api/chat/stream", json={"messages": [{"role": "user", "content": "q"}]})
+    assert r_err.status_code == 200
+    _, ev_err = _parse_sse(r_err.text)
+    assert ev_err[-1][0] == "done"
+    assert ev_err[-1][1]["fallback"] is True
+    assert "暂时不可用" in ev_err[-1][1]["reply"]
+
+    # 3. 空流
+    async def empty_stream(messages, mock):
+        if False:
+            yield ""
+
+    monkeypatch.setattr(chat_mod, "chat_text_stream", empty_stream)
+    r_empty = await client.post("/api/chat/stream", json={"messages": [{"role": "user", "content": "q"}]})
+    assert r_empty.status_code == 200
+    _, ev_empty = _parse_sse(r_empty.text)
+    assert ev_empty[-1][0] == "done"
+    assert ev_empty[-1][1]["fallback"] is True
+
+
+def test_chat_timeout_reads_settings_and_honors_monkeypatch(monkeypatch):
+    """chat 预算读取 settings.llm_timeout_seconds(单次用满),并兼容单测 monkeypatch。"""
+    from app import chat as chat_mod
+
+    monkeypatch.setattr(chat_mod, "settings", Settings(llm_timeout_seconds=65.0))
+    assert chat_mod._resolve_chat_timeout() == (65.0, 65.0)
+
+    monkeypatch.setattr(chat_mod, "_CHAT_LLM_TOTAL_TIMEOUT", 0.05)
+    assert chat_mod._resolve_chat_timeout() == (0.05, 0.05)
+

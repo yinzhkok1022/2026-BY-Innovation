@@ -1,7 +1,18 @@
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from app.config import Settings
 from app.llm import LLMError
+from app.recommend import clear_recommend_cache
+
+
+@pytest.fixture(autouse=True)
+def _reset_recommend_cache():
+    clear_recommend_cache()
+    yield
+    clear_recommend_cache()
 
 async def test_mock_recommend_top3(client):
     r = await client.post("/api/recommend", json={"query": "机器人自动化"})
@@ -126,7 +137,7 @@ async def test_llm_reason_facts_sanitized_in_card(client, monkeypatch):
 
 
 def test_new_excel_fields_indexed_prompted_and_whitelisted():
-    """新导入字段参与粗排检索、进入 LLM 提示词,且其中真实百分比不被误打码。"""
+    """新导入字段参与粗排检索、核心字段进 LLM 提示词(精简掉非匹配字段),且事实白名单完整保留。"""
     from app.recommend import _coarse_candidates, _sanitize_reason, _user_prompt
 
     tech = {
@@ -149,10 +160,14 @@ def test_new_excel_fields_indexed_prompted_and_whitelisted():
     assert _coarse_candidates("联合试点与方案复用", lib) == [tech]
 
     prompt = _user_prompt("焊接", [tech])
-    assert "良率提升 35%" in prompt
-    assert "联合试点与方案复用" in prompt
-    assert "林工" in prompt
+    assert "跨厂区复制成本低" in prompt
+    assert "超高速红外传感" in prompt
+    # 精简后非排序必要字段不进 prompt,控制推理耗时
+    assert "良率提升 35%" not in prompt
+    assert "联合试点与方案复用" not in prompt
+    assert "林工" not in prompt
 
+    # _FACT_FIELDS 保持完整,库内真实百分比仍不被误打码
     sanitized = _sanitize_reason("良率提升 35%,而非编造的 99%", tech)
     assert "35%" in sanitized
     assert "99%" not in sanitized
@@ -167,70 +182,6 @@ async def test_mock_recommend_returns_descending_match_scores(client):
     scores = [c["match_score"] for c in cards]
     assert all(60 <= s <= 98 for s in scores)
     assert scores == sorted(scores, reverse=True)
-
-
-def test_ppt_details_and_media_captions_indexed_and_whitelisted():
-    """PPT 扩展字段(core_tech/advantages/cases)与图注参与粗排、进 prompt,且真实指标不被误打码。"""
-    from app.recommend import _coarse_candidates, _sanitize_reason, _user_prompt
-
-    tech = {
-        "id": "T088",
-        "name": "精密检测平台",
-        "department": "质量控制部",
-        "field": "智能制造",
-        "tags": [],
-        "summary": "产线视觉检测。",
-        "core_tech": "多尺度张量蒸馏推理引擎",
-        "advantages": "跨产线零样本迁移部署",
-        "cases": "在华东电子厂实现 99.6% 检出率",
-        "booth_id": "B03",
-        "media": [
-            {
-                "id": "img-1",
-                "file": "T088/1_arch.jpg",
-                "url": "/api/media/T088/1_arch.jpg",
-                "slide_no": 3,
-                "slide_title": "端边云拓扑结构",
-                "caption": "FP16 推理延迟稳定在 12ms，吞吐提升 42%",
-            }
-        ],
-    }
-    lib = {"techs": [tech], "booths": [], "experts": [], "departments": []}
-    assert _coarse_candidates("多尺度张量蒸馏推理引擎", lib) == [tech]
-    assert _coarse_candidates("端边云拓扑结构", lib) == [tech]
-    assert _coarse_candidates("公司班车路线怎么查", lib) == []
-
-    prompt = _user_prompt("推理引擎", [tech])
-    assert "多尺度张量蒸馏推理引擎" in prompt
-    assert "99.6% 检出率" in prompt
-    assert "吞吐提升 42%" in prompt
-
-    sanitized = _sanitize_reason("检出率 99.6%,吞吐提升 42%,而非编造的 88%", tech)
-    assert "99.6%" in sanitized and "42%" in sanitized
-    assert "88%" not in sanitized
-
-
-async def test_recommend_card_exposes_media_count(client, tmp_path, monkeypatch):
-    import shutil
-    from pathlib import Path
-    from app.data_store import load_library, save_library
-
-    src = Path(__file__).parent / "fixtures" / "seed_data"
-    dst = tmp_path / "data"
-    shutil.copytree(src, dst)
-    monkeypatch.setenv("INNOVATION_DATA_DIR", str(dst))
-
-    lib = load_library()
-    lib["techs"][0]["media"] = [
-        {"id": "img-1", "file": "T001/1_a.jpg", "url": "/api/media/T001/1_a.jpg", "slide_no": 2, "slide_title": "架构", "caption": "架构图"},
-        {"id": "img-2", "file": "T001/2_b.jpg", "url": "/api/media/T001/2_b.jpg", "slide_no": 3, "slide_title": "现场", "caption": "现场图"},
-    ]
-    save_library(lib)
-
-    r = await client.post("/api/recommend", json={"query": "机器人自动化"})
-    assert r.status_code == 200
-    t001_card = next(c for c in r.json()["cards"] if c["tech_id"] == "T001")
-    assert t001_card["media_count"] == 2
 
 
 async def test_tags_only_recommend_without_text(client):
@@ -276,7 +227,7 @@ async def test_llm_scores_fused_and_clamped_and_fallback_on_bad_values(client, m
 
 
 def test_ppt_details_and_media_captions_indexed_and_whitelisted():
-    """PPT 扩展字段(core_tech/advantages/cases)与图注参与粗排、进 prompt,且真实指标不被误打码。"""
+    """PPT 扩展字段与图注参与粗排、核心匹配字段进 prompt(剔除 cases/media_notes),且真实指标仍在白名单内。"""
     from app.recommend import _coarse_candidates, _sanitize_reason, _user_prompt
 
     tech = {
@@ -308,8 +259,9 @@ def test_ppt_details_and_media_captions_indexed_and_whitelisted():
 
     prompt = _user_prompt("推理引擎", [tech])
     assert "多尺度张量蒸馏推理引擎" in prompt
-    assert "99.6% 检出率" in prompt
-    assert "吞吐提升 42%" in prompt
+    assert "跨产线零样本迁移部署" in prompt
+    assert "99.6% 检出率" not in prompt
+    assert "吞吐提升 42%" not in prompt
 
     sanitized = _sanitize_reason("检出率 99.6%,吞吐提升 42%,而非编造的 88%", tech)
     assert "99.6%" in sanitized and "42%" in sanitized
@@ -400,14 +352,17 @@ async def test_recommend_outer_wait_for_guards_slow_monkeypatched_complete_json(
 
 
 def test_backend_llm_budgets_stay_below_frontend_timeouts():
-    """契约守护:后端各场景 LLM 总预算必须严格小于对应前端请求超时,防止超时倒挂。"""
+    """契约守护:后端各场景默认 LLM 总预算必须严格小于对应前端请求超时,防止超时倒挂。"""
     from app import chat, llm, ppt_importer, recommend
 
-    # 前端 /api/recommend 与 /api/chat 超时为 35s
-    assert recommend._RECOMMEND_LLM_TOTAL_TIMEOUT < 35.0
-    assert recommend._RECOMMEND_LLM_ATTEMPT_TIMEOUT < recommend._RECOMMEND_LLM_TOTAL_TIMEOUT
-    assert chat._CHAT_LLM_TOTAL_TIMEOUT < 35.0
-    assert chat._CHAT_LLM_ATTEMPT_TIMEOUT < chat._CHAT_LLM_TOTAL_TIMEOUT
+    # 前端非流式 /api/recommend 与 /api/chat 超时为 75s,流式 SSE 超时为 130s(可配置上限 120s)
+    rec_total, rec_attempt = recommend._effective_llm_timeouts()
+    assert rec_total < 75.0
+    assert rec_attempt <= rec_total
+    assert recommend._MAX_LLM_TIMEOUT_SECONDS < 130.0
+    assert chat._CHAT_LLM_TOTAL_TIMEOUT < 75.0
+    if chat._CHAT_LLM_ATTEMPT_TIMEOUT is not None:
+        assert chat._CHAT_LLM_ATTEMPT_TIMEOUT <= chat._CHAT_LLM_TOTAL_TIMEOUT
     # 前端 /api/admin/llm-config/test 超时为 25s
     assert llm._PROBE_TIMEOUT_SECONDS < 25.0
     # 前端 /api/admin/import/ppt/validate 超时为 90s
@@ -729,6 +684,442 @@ async def test_recommend_handles_non_finite_scores_and_whitespace_reason(client,
     assert len(cards) == 2
     assert all(60 <= c["match_score"] <= 98 for c in cards)
     assert cards[0]["reason"].strip() != ""
+
+
+# ---- 新增:提示词瘦身 / 可配置超时 / 诊断日志 / TTL 缓存 / 两阶段 SSE 流式推荐 ----
+
+
+def _parse_sse_frames(raw_text: str) -> tuple[list[tuple[str, dict]], list[str]]:
+    """解析 SSE 响应体为 (events[(event_name, json_data)], comments[])。"""
+    events: list[tuple[str, dict]] = []
+    comments: list[str] = []
+    for block in raw_text.split("\n\n"):
+        if not block.strip():
+            continue
+        lines = block.splitlines()
+        if all(line.startswith(":") for line in lines):
+            comments.extend(lines)
+            continue
+        ev_name = "message"
+        data_lines: list[str] = []
+        for line in lines:
+            if line.startswith(":"):
+                comments.append(line)
+            elif line.startswith("event:"):
+                ev_name = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:"):].strip())
+        if data_lines:
+            events.append((ev_name, json.loads("\n".join(data_lines))))
+    return events, comments
+
+
+def test_prompt_slimming_fields_truncation_and_coarse_limit():
+    """验证粗排默认上限 6、_full_prompt_item 与 _compact_digest_item 的字段集合与截断长度。"""
+    from app.recommend import (
+        _SYSTEM_PROMPT,
+        _coarse_candidates,
+        _compact_digest_item,
+        _full_prompt_item,
+    )
+
+    tech = {
+        "id": "T100",
+        "name": "测试技术",
+        "department": "研发部",
+        "field": "人工智能",
+        "tags": ["AI", "视觉"],
+        "summary": "S" * 300,
+        "problems": "P" * 200,
+        "scenarios": "C" * 200,
+        "advantages": "A" * 200,
+        "core_tech": "K" * 200,
+        "recommend_reason": "R" * 200,
+        "tech_demands": "D" * 200,
+        "contributor": "张三",
+        "onsite_experts": "李四",
+        "cases": "某工厂案例",
+        "promotion": "全集团推广",
+        "cooperation_mode": "联合开发",
+        "media": [{"slide_title": "架构", "caption": "架构图说明"}],
+    }
+
+    full = _full_prompt_item(tech)
+    assert set(full.keys()) == {
+        "id", "name", "field", "tags", "summary",
+        "problems", "scenarios", "advantages", "core_tech", "recommend_reason", "tech_demands",
+    }
+    assert len(full["summary"]) == 160
+    assert len(full["problems"]) == 120
+    assert len(full["scenarios"]) == 120
+    assert len(full["advantages"]) == 100
+    assert len(full["core_tech"]) == 100
+    assert len(full["recommend_reason"]) == 100
+    assert len(full["tech_demands"]) == 100
+    for omitted in ("contributor", "onsite_experts", "cases", "promotion", "cooperation_mode", "media_notes"):
+        assert omitted not in full
+
+    digest = _compact_digest_item(tech)
+    assert set(digest.keys()) == {"id", "name", "field", "tags", "summary", "problems"}
+    assert len(digest["summary"]) == 60
+    assert len(digest["problems"]) == 45
+
+    # 无 problems 时不输出空 problems 键
+    digest_no_prob = _compact_digest_item({**tech, "problems": "   "})
+    assert "problems" not in digest_no_prob
+
+    # 默认粗排候选上限为 6
+    lib = {
+        "techs": [
+            {
+                "id": f"T{i:03d}",
+                "name": f"机器人系统{i}",
+                "field": "智能制造",
+                "tags": ["机器人"],
+                "summary": "工业机器人方案",
+                "booth_id": "A01",
+                "department": "制造部",
+            }
+            for i in range(1, 12)
+        ],
+        "booths": [],
+        "experts": [],
+        "departments": [],
+    }
+    assert len(_coarse_candidates("机器人", lib)) == 6
+
+    assert "简洁判断、避免冗长推演，直接输出紧凑 JSON，每条推荐理由不超过 40 字。" in _SYSTEM_PROMPT
+    assert "禁止返回列表之外的任何 id" in _SYSTEM_PROMPT
+
+
+def test_configurable_timeout_budget_clamping_and_monkeypatch_override(monkeypatch):
+    """可配置 llm_timeout_seconds 默认 45s、钳位 10..120 并单次给满预算,且兼容测试 monkeypatch。"""
+    from app import recommend as rec_mod
+
+    # 默认读取 settings.llm_timeout_seconds (45.0)
+    monkeypatch.setattr(rec_mod, "settings", SimpleNamespace(llm_timeout_seconds=60.0))
+    assert rec_mod._effective_llm_timeouts() == (60.0, 60.0)
+
+    # 下界 / 上界钳位
+    monkeypatch.setattr(rec_mod, "settings", SimpleNamespace(llm_timeout_seconds=3.0))
+    assert rec_mod._effective_llm_timeouts() == (10.0, 10.0)
+    monkeypatch.setattr(rec_mod, "settings", SimpleNamespace(llm_timeout_seconds=999.0))
+    assert rec_mod._effective_llm_timeouts() == (120.0, 120.0)
+
+    # 缺失属性回退 45.0
+    monkeypatch.setattr(rec_mod, "settings", SimpleNamespace())
+    assert rec_mod._effective_llm_timeouts() == (45.0, 45.0)
+
+    # 单测覆盖旧常量时优先尊重覆盖值
+    monkeypatch.setattr(rec_mod, "_RECOMMEND_LLM_TOTAL_TIMEOUT", 0.2)
+    assert rec_mod._effective_llm_timeouts() == (0.2, 0.2)
+    monkeypatch.setattr(rec_mod, "_RECOMMEND_LLM_ATTEMPT_TIMEOUT", 0.08)
+    assert rec_mod._effective_llm_timeouts() == (0.2, 0.08)
+
+
+async def test_ttl_cache_hit_deepcopy_bump_search_and_invalidation(client, tmp_path, monkeypatch):
+    """真实 LLM 结果命中 TTL 缓存(大小写/空白/标签顺序归一化、深拷贝防篡改、仍计数),库/模型/TTL 变更时失效。"""
+    import shutil
+    from pathlib import Path
+    from app import metrics, recommend as rec_mod
+    from app.data_store import load_library, save_library
+
+    src = Path(__file__).parent / "fixtures" / "seed_data"
+    dst = tmp_path / "data"
+    shutil.copytree(src, dst)
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(dst))
+
+    calls = 0
+
+    async def fake(system, user, mock):
+        nonlocal calls
+        calls += 1
+        return {
+            "tech_ids": ["T001"],
+            "scores": {"T001": 92},
+            "reasons": {"T001": "协作机器人方案"},
+        }
+
+    cfg = Settings(mock_ai=False, llm_base_url="https://api.example.com/v1", llm_model="minimax-m2.7")
+    monkeypatch.setattr(rec_mod, "complete_json", fake)
+    monkeypatch.setattr(rec_mod, "settings", cfg)
+
+    lib = load_library()
+    before_searches = metrics.search_count()
+
+    res1 = await rec_mod.recommend("AI 机器人", lib, tags=["机器人", "智能制造"])
+    assert calls == 1
+    assert res1["match_mode"] == "llm"
+    # 篡改返回字典不得污染缓存
+    res1["cards"][0]["name"] = "MUTATED"
+
+    # 大小写/空白/标签顺序不同但归一化等价 -> 缓存命中,LLM 不再调用,但 bump_search 仍计数
+    res2 = await rec_mod.recommend("  ai   机器人 ", lib, tags=["智能制造", "机器人"])
+    assert calls == 1
+    assert res2["cards"][0]["name"] != "MUTATED"
+    assert res2["query"] == "ai   机器人"
+    assert metrics.search_count() == before_searches + 2
+
+    # 切换模型 -> 缓存未命中
+    monkeypatch.setattr(
+        rec_mod,
+        "settings",
+        Settings(mock_ai=False, llm_base_url="https://api.example.com/v1", llm_model="other-model"),
+    )
+    await rec_mod.recommend("AI 机器人", lib, tags=["机器人", "智能制造"])
+    assert calls == 2
+
+    # 切回原模型再次命中
+    monkeypatch.setattr(rec_mod, "settings", cfg)
+    await rec_mod.recommend("AI 机器人", lib, tags=["机器人", "智能制造"])
+    assert calls == 2
+
+    # 库内容变化(fingerprint 变化) -> 自动未命中
+    lib_modified = load_library()
+    lib_modified["techs"][0]["summary"] = "修改后的摘要"
+    await rec_mod.recommend("AI 机器人", lib_modified, tags=["机器人", "智能制造"])
+    assert calls == 3
+
+    # save_library 自动清空推荐缓存
+    save_library(load_library())
+    await rec_mod.recommend("AI 机器人", load_library(), tags=["机器人", "智能制造"])
+    assert calls == 4
+
+    # TTL 过期 -> 重新调用
+    now = 1000.0
+    monkeypatch.setattr(rec_mod.time, "monotonic", lambda: now)
+    clear_recommend_cache()
+    await rec_mod.recommend("机器人", lib)
+    assert calls == 5
+    await rec_mod.recommend("机器人", lib)
+    assert calls == 5
+    now += rec_mod._CACHE_TTL_SECONDS + 1.0
+    await rec_mod.recommend("机器人", lib)
+    assert calls == 6
+
+
+async def test_ttl_cache_never_caches_fallback_or_mock_or_llm_error_none(monkeypatch):
+    """coarse_fallback、LLM 失败导致的 none 以及 MOCK 模式绝不写入缓存;正常 LLM 返回 none 可缓存。"""
+    from app import recommend as rec_mod
+    from app.data_store import load_library
+
+    lib = load_library()
+    calls = 0
+
+    # 1. MOCK 模式不写缓存
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=True))
+    await rec_mod.recommend("机器人", lib)
+    assert len(rec_mod._RECOMMEND_CACHE) == 0
+
+    # 2. coarse_fallback 不写缓存
+    async def boom(system, user, mock):
+        nonlocal calls
+        calls += 1
+        raise LLMError("timeout")
+
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False, llm_model="m1"))
+    monkeypatch.setattr(rec_mod, "complete_json", boom)
+    r1 = await rec_mod.recommend("机器人", lib)
+    r2 = await rec_mod.recommend("机器人", lib)
+    assert r1["match_mode"] == "coarse_fallback" and r2["match_mode"] == "coarse_fallback"
+    assert calls == 2
+    assert len(rec_mod._RECOMMEND_CACHE) == 0
+
+    # 3. 粗排为空且 LLM 失败返回的 match_mode='none' 同样不写缓存
+    r3 = await rec_mod.recommend("帮工厂减少老工人肉眼挑次品的疏漏", lib)
+    r4 = await rec_mod.recommend("帮工厂减少老工人肉眼挑次品的疏漏", lib)
+    assert r3["match_mode"] == "none" and r4["match_mode"] == "none"
+    assert calls == 4
+    assert len(rec_mod._RECOMMEND_CACHE) == 0
+
+    # 4. 真实 LLM 正常返回空 tech_ids (match_mode='none') 允许缓存
+    async def empty_ok(system, user, mock):
+        nonlocal calls
+        calls += 1
+        return {"tech_ids": [], "reasons": {}}
+
+    monkeypatch.setattr(rec_mod, "complete_json", empty_ok)
+    r5 = await rec_mod.recommend("帮工厂减少老工人肉眼挑次品的疏漏", lib)
+    r6 = await rec_mod.recommend("帮工厂减少老工人肉眼挑次品的疏漏", lib)
+    assert r5["match_mode"] == "none" and r6["match_mode"] == "none"
+    assert calls == 5
+
+
+async def test_recommend_diagnostic_logging_on_success_cache_and_fallback(monkeypatch, caplog):
+    """验证正常完成、缓存命中、以及异常降级时的结构化诊断日志字段。"""
+    import logging
+    from app import recommend as rec_mod
+    from app.data_store import load_library
+
+    lib = load_library()
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False, llm_model="m1"))
+
+    async def ok(system, user, mock):
+        return {"tech_ids": ["T001"], "scores": {"T001": 90}, "reasons": {"T001": "匹配"}}
+
+    monkeypatch.setattr(rec_mod, "complete_json", ok)
+    with caplog.at_level(logging.INFO, logger="app.recommend"):
+        await rec_mod.recommend("机器人", lib)
+        await rec_mod.recommend("机器人", lib)
+
+    info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any(
+        "elapsed_ms=" in m and "prompt_chars=" in m and "coarse_count=" in m
+        and "semantic_count=" in m and "match_mode=llm" in m and "cache_hit=False" in m
+        for m in info_msgs
+    )
+    assert any("match_mode=llm" in m and "cache_hit=True" in m for m in info_msgs)
+
+    caplog.clear()
+    clear_recommend_cache()
+
+    async def fail(system, user, mock):
+        raise LLMError("upstream gateway error detail")
+
+    monkeypatch.setattr(rec_mod, "complete_json", fail)
+    with caplog.at_level(logging.WARNING, logger="app.recommend"):
+        await rec_mod.recommend("机器人", lib)
+
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        "LLMError" in m and "upstream gateway error detail" in m
+        and "elapsed_ms=" in m and "prompt_chars=" in m
+        and "coarse_count=" in m and "semantic_count=" in m
+        for m in warn_msgs
+    )
+
+
+async def test_recommend_stream_mock_single_final_event(client):
+    """MOCK 模式下 POST /api/recommend/stream 仅发单条 event: final,无 coarse 事件。"""
+    resp = await client.post("/api/recommend/stream", json={"query": "机器人自动化"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers.get("cache-control") == "no-cache"
+    assert resp.headers.get("x-accel-buffering") == "no"
+
+    events, _ = _parse_sse_frames(resp.text)
+    assert [name for name, _ in events] == ["final"]
+    payload = events[0][1]
+    assert payload["match_mode"] == "coarse"
+    assert len(payload["cards"]) >= 1
+    assert payload["cards"][0]["tech_id"] == "T001"
+
+
+async def test_recommend_stream_real_two_stage_keepalive_and_cache_hit(client, monkeypatch):
+    """真实 LLM 流式接口:先推 coarse(refining=true)、等待中发 : ping 保活、完成后推 final;二次命中缓存直推 final 且不重复计数。"""
+    import asyncio
+    from app import metrics, recommend as rec_mod
+
+    calls = 0
+
+    async def slow_llm(system, user, mock):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.06)
+        return {
+            "tech_ids": ["T001"],
+            "scores": {"T001": 95},
+            "reasons": {"T001": "协作机器人适配产线装配"},
+        }
+
+    monkeypatch.setattr(rec_mod, "complete_json", slow_llm)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False, llm_model="minimax-m2.7"))
+    monkeypatch.setattr(rec_mod, "_SSE_KEEPALIVE_INTERVAL", 0.02)
+
+    before = metrics.search_count()
+    resp1 = await client.post("/api/recommend/stream", json={"query": "机器人"})
+    assert resp1.status_code == 200
+    events1, comments1 = _parse_sse_frames(resp1.text)
+
+    assert [name for name, _ in events1] == ["coarse", "final"]
+    coarse_data = events1[0][1]
+    assert coarse_data["match_mode"] == "coarse"
+    assert coarse_data["refining"] is True
+    assert len(coarse_data["cards"]) >= 1
+
+    final_data = events1[1][1]
+    assert final_data["match_mode"] == "llm"
+    assert [c["tech_id"] for c in final_data["cards"]] == ["T001"]
+    assert any(c.strip() == ": ping" for c in comments1)
+    assert calls == 1
+    assert metrics.search_count() == before + 1
+
+    # 二次相同查询命中缓存:只发单条 final,不再调 LLM,search_count 正常 +1
+    resp2 = await client.post("/api/recommend/stream", json={"query": "机器人"})
+    assert resp2.status_code == 200
+    events2, _ = _parse_sse_frames(resp2.text)
+    assert [name for name, _ in events2] == ["final"]
+    assert events2[0][1]["match_mode"] == "llm"
+    assert calls == 1
+    assert metrics.search_count() == before + 2
+
+
+async def test_recommend_stream_zero_coarse_and_fallback(client, monkeypatch):
+    """流式接口在粗排 0 命中时先推空 cards 的 coarse(refining=true);LLM 失败时推 coarse_fallback 的 final。"""
+    from app import recommend as rec_mod
+
+    async def semantic_ok(system, user, mock):
+        return {"tech_ids": ["T002"], "scores": {"T002": 91}, "reasons": {"T002": "视觉质检识别不良品"}}
+
+    monkeypatch.setattr(rec_mod, "complete_json", semantic_ok)
+    monkeypatch.setattr(rec_mod, "settings", Settings(mock_ai=False, llm_model="minimax-m2.7"))
+
+    resp = await client.post("/api/recommend/stream", json={"query": "帮工厂减少老工人肉眼挑次品的疏漏"})
+    assert resp.status_code == 200
+    events, _ = _parse_sse_frames(resp.text)
+    assert [name for name, _ in events] == ["coarse", "final"]
+    assert events[0][1]["cards"] == []
+    assert events[0][1]["refining"] is True
+    assert events[1][1]["match_mode"] == "llm"
+    assert [c["tech_id"] for c in events[1][1]["cards"]] == ["T002"]
+
+    # LLM 失败降级 -> coarse + final(coarse_fallback),且不写入缓存
+    clear_recommend_cache()
+
+    async def boom(system, user, mock):
+        raise LLMError("网关 502")
+
+    monkeypatch.setattr(rec_mod, "complete_json", boom)
+    resp_fb = await client.post("/api/recommend/stream", json={"query": "机器人"})
+    assert resp_fb.status_code == 200
+    events_fb, _ = _parse_sse_frames(resp_fb.text)
+    assert [name for name, _ in events_fb] == ["coarse", "final"]
+    assert events_fb[1][1]["match_mode"] == "coarse_fallback"
+    assert len(events_fb[1][1]["cards"]) >= 1
+    assert len(rec_mod._RECOMMEND_CACHE) == 0
+
+
+async def test_recommend_stream_invalid_query_and_business_empty(client):
+    """流式接口校验空查询与业务层兜底。"""
+    from app.data_store import load_library
+    from app.recommend import recommend_stream
+
+    r_empty = await client.post("/api/recommend/stream", json={"query": "   "})
+    assert r_empty.status_code == 422
+
+    chunks = [chunk async for chunk in recommend_stream("", load_library())]
+    events, _ = _parse_sse_frames("".join(chunks))
+    assert [name for name, _ in events] == ["final"]
+    assert events[0][1]["match_mode"] == "none"
+    assert events[0][1]["cards"] == []
+
+
+def test_ttl_cache_evicts_lru_beyond_max_entries():
+    """缓存超过 128 条时按 LRU 驱逐最久未访问项。"""
+    from app import recommend as rec_mod
+
+    clear_recommend_cache()
+    for i in range(rec_mod._CACHE_MAX_ENTRIES):
+        rec_mod._cache_set((f"q{i}",), {"query": f"q{i}", "message": None, "match_mode": "llm", "cards": []})
+    # 访问 q0 使其变为最近使用,此时 q1 成为最久未使用
+    assert rec_mod._cache_get(("q0",)) is not None
+    rec_mod._cache_set(("q_overflow",), {"query": "q_overflow", "message": None, "match_mode": "llm", "cards": []})
+    assert len(rec_mod._RECOMMEND_CACHE) == rec_mod._CACHE_MAX_ENTRIES
+    assert rec_mod._cache_get(("q0",)) is not None
+    assert rec_mod._cache_get(("q1",)) is None
+    assert rec_mod._cache_get(("q_overflow",)) is not None
+
+
 
 
 
