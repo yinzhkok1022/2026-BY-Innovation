@@ -35,6 +35,7 @@ HEADERS = {
         "对哪些技术方向有诉求",
         "合作方式",
         "技术展联系人",
+        "现场专家",
         "展台编号",
         "展区",
         "展区分类",
@@ -57,6 +58,7 @@ FIELD_MAP = {
         "推荐理由": "recommend_reason",
         "对哪些技术方向有诉求": "tech_demands",
         "合作方式": "cooperation_mode",
+        "现场专家": "onsite_experts",
         "展台编号": "booth_id",
         "展区": "zone",
         "展区分类": "sub_zone",
@@ -80,7 +82,7 @@ LEGACY_CN_BY_FIELD = {
 }
 
 REQUIRED = {
-    "tech": ["id", "name", "department", "field", "summary", "booth_id"],
+    "tech": ["id", "name", "department", "field", "summary", "booth_id", "onsite_experts"],
 }
 
 CN_BY_FIELD = {
@@ -94,6 +96,7 @@ ALLOWED_COMMIT_FIELDS = {
 OPTIONAL_TEXT_FIELDS = {
     "tech": (
         "contributor",
+        "onsite_experts",
         "problems",
         "promotion",
         "recommend_reason",
@@ -118,6 +121,7 @@ EXAMPLE_ROWS = {
         "机器视觉定位、工业大模型任务规划",
         "跨部门联合试点、技术赋能与方案复用",
         "李工",
+        "张老师、李工",
         "A12",
         "AI全栈",
         "应用",
@@ -125,6 +129,24 @@ EXAMPLE_ROWS = {
 }
 
 MAX_FIELD_CHARS = 3000
+
+
+def _split_names(raw: str) -> list[str]:
+    names: list[str] = []
+    for part in re.split(r"[、，,/;；\n]+", raw or ""):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _is_missing_required(field: str, data: dict) -> bool:
+    raw = str(data.get(field) or "").strip()
+    if not raw:
+        return True
+    if field == "onsite_experts":
+        return not _split_names(raw)
+    return False
 
 
 def _check_field_lengths(sheet: str, data: dict) -> list[str]:
@@ -239,7 +261,7 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
             missing = [
                 CN_BY_FIELD["tech"][field]
                 for field in REQUIRED["tech"]
-                if not data.get(field)
+                if _is_missing_required(field, data)
             ]
             if missing:
                 errors.append("必填字段缺失: " + "、".join(missing))
@@ -377,7 +399,7 @@ def check_commit_row(lib: dict, sheet: str, data: dict, mode: str = "upsert") ->
             errors.append(f"未找到目标技术编号「{record_id}」")
     else:
         for field in REQUIRED[sheet]:
-            if not data.get(field):
+            if _is_missing_required(field, data):
                 errors.append("必填字段缺失: " + CN_BY_FIELD[sheet][field])
         z_errors, _, _ = validate_zone_fields(
             data.get("zone") or "",
@@ -454,15 +476,6 @@ def _build_placeholder_booth(
     }
 
 
-def _split_contributors(raw: str) -> list[str]:
-    names: list[str] = []
-    for part in re.split(r"[、，,/;；\n]+", raw or ""):
-        name = part.strip()
-        if name and name not in names:
-            names.append(name)
-    return names
-
-
 def _next_expert_id(existing_ids: set[str]) -> str:
     max_num = 0
     for eid in existing_ids:
@@ -480,7 +493,7 @@ def _build_expert_from_tech(expert_id: str, name: str, tech: dict) -> dict:
         "id": expert_id,
         "name": name,
         "department": (tech.get("department") or "").strip(),
-        "title": "技术第一贡献人",
+        "title": "现场专家",
         "contact": "",
         "specialty": (tech.get("field") or tech.get("name") or "").strip(),
         "booth_id": (tech.get("booth_id") or "").strip(),
@@ -511,7 +524,7 @@ def _sync_side_entities(
     zone_pair: tuple[str, str] | None = None,
     explicit_zone: bool = False,
 ) -> None:
-    """同步维护占位展台（含展区归属）、第一贡献人专家与部门字典。"""
+    """同步维护占位展台（含展区归属）、现场专家与部门字典。"""
     booth_id = (tech_data.get("booth_id") or "").strip()
     if booth_id:
         if booth_id not in booth_by_id:
@@ -523,7 +536,7 @@ def _sync_side_entities(
             booth_by_id[booth_id]["zone"] = zone_pair[0]
             booth_by_id[booth_id]["sub_zone"] = zone_pair[1]
 
-    for name in _split_contributors(tech_data.get("contributor") or ""):
+    for name in _split_names(tech_data.get("onsite_experts") or ""):
         key = (name, booth_id)
         if key not in existing_expert_keys:
             expert_id = _next_expert_id(existing_expert_ids)
@@ -536,6 +549,59 @@ def _sync_side_entities(
     if department and department not in lib["departments"]:
         lib["departments"].append(department)
         added["departments"].append(department)
+
+
+def _reconcile_updated_booth_experts(
+    lib: dict,
+    updated_booths: set[str],
+    stale_candidates_by_booth: dict[str, set[str]],
+) -> list[str]:
+    """Upsert 修改成果的现场专家或展台后,清理受影响展台上不再被任何成果引用的旧现场专家记录。"""
+    if not updated_booths:
+        return []
+
+    techs_by_booth: dict[str, list[dict]] = {}
+    for tech in lib["techs"]:
+        bid = (tech.get("booth_id") or "").strip()
+        if bid in updated_booths:
+            techs_by_booth.setdefault(bid, []).append(tech)
+
+    booth_rules: dict[str, tuple[set[str], bool, bool]] = {}
+    for bid in updated_booths:
+        booth_techs = techs_by_booth.get(bid, [])
+        active_names: set[str] = set()
+        for tech in booth_techs:
+            active_names.update(_split_names(tech.get("onsite_experts") or ""))
+        has_techs = bool(booth_techs)
+        all_have_onsite = has_techs and all(
+            bool(_split_names(tech.get("onsite_experts") or ""))
+            for tech in booth_techs
+        )
+        booth_rules[bid] = (active_names, has_techs, all_have_onsite)
+
+    kept_experts: list[dict] = []
+    removed_names: list[str] = []
+    for expert in lib["experts"]:
+        bid = (expert.get("booth_id") or "").strip()
+        if bid not in booth_rules:
+            kept_experts.append(expert)
+            continue
+        active_names, has_techs, all_have_onsite = booth_rules[bid]
+        name = (expert.get("name") or "").strip()
+        if not has_techs:
+            drop = True
+        elif all_have_onsite:
+            drop = name not in active_names
+        else:
+            drop = name in stale_candidates_by_booth.get(bid, set()) and name not in active_names
+        if drop:
+            if name:
+                removed_names.append(name)
+        else:
+            kept_experts.append(expert)
+
+    lib["experts"] = kept_experts
+    return removed_names
 
 
 def _resolve_commit_zone(
@@ -588,6 +654,8 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
     }
     added = {"techs": 0, "booths": [], "experts": [], "departments": []}
     updated = {"techs": 0}
+    updated_booths: set[str] = set()
+    stale_candidates_by_booth: dict[str, set[str]] = {}
     skipped = 0
     used_staging_ids: set[str] = set()
 
@@ -635,6 +703,11 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
             if mode == "create":
                 skipped += 1
                 continue
+            old_booth_id = (existing.get("booth_id") or "").strip()
+            old_onsite_names = _split_names(existing.get("onsite_experts") or "")
+            if old_booth_id:
+                updated_booths.add(old_booth_id)
+                stale_candidates_by_booth.setdefault(old_booth_id, set()).update(old_onsite_names)
             # upsert: 更新 Excel 台账字段,完整保留已有 PPT 细节、标签与图片
             for field in EXCEL_TECH_FIELDS:
                 if field != "id" and field in data:
@@ -644,6 +717,9 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
             existing.setdefault("tags", [])
             existing.setdefault("status", "published")
             existing.setdefault("media", [])
+            new_booth_id = (existing.get("booth_id") or "").strip()
+            if new_booth_id:
+                updated_booths.add(new_booth_id)
             zone_pair, explicit_zone = _resolve_commit_zone(
                 booth_id,
                 raw_zone,
@@ -693,6 +769,16 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
             explicit_zone=explicit_zone,
         )
 
+    removed_experts = _reconcile_updated_booth_experts(
+        lib,
+        updated_booths,
+        stale_candidates_by_booth,
+    )
     save_library(lib)
     cleanup_staging_ids(used_staging_ids)
-    return {"added": added, "updated": updated, "skipped": skipped}
+    return {
+        "added": added,
+        "updated": updated,
+        "removed": {"experts": removed_experts},
+        "skipped": skipped,
+    }

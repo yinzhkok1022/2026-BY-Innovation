@@ -203,7 +203,7 @@ function zoneColor(zone, subZone = '') {
                 </button>
               </div>
 
-              <h4 v-if="(selectedBooth.experts || []).length">在场专家</h4>
+              <h4 v-if="(selectedBooth.experts || []).length">现场专家（{{ selectedBooth.experts.length }}）</h4>
               <ul v-if="(selectedBooth.experts || []).length" class="explore-booth-experts">
                 <li v-for="e in selectedBooth.experts" :key="e.id">
                   <strong>{{ e.name }}</strong>

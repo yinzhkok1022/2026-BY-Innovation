@@ -48,6 +48,7 @@ def make_tech_row(**overrides):
         "对哪些技术方向有诉求": "视觉算法、边缘推理",
         "合作方式": "跨部门联合试点",
         "技术展联系人": "赵助理",
+        "现场专家": "林现场",
         "展台编号": "A12",
         "展区": "AI全栈",
         "展区分类": "应用",
@@ -77,6 +78,7 @@ async def test_template_has_verbatim_headers_and_example(client, admin_headers):
     assert tech_example[1] == "智能制造部"
     assert tech_example[2] == "张老师"
     assert tech_example[3] == "自适应协作机器人系统"
+    assert tech_example[-4] == "张老师、李工"
     assert tech_example[-3] == "A12"
     assert tech_example[-2] == "AI全栈"
     assert tech_example[-1] == "应用"
@@ -322,6 +324,7 @@ def make_commit_data(**overrides):
         "name": "测试新成果",
         "department": "智能制造部",
         "contributor": "王工",
+        "onsite_experts": "林现场",
         "field": "人工智能",
         "summary": "测试用简介",
         "problems": "测试问题",
@@ -377,16 +380,16 @@ async def test_commit_auto_creates_placeholder_booth_when_missing(client, isolat
 
 
 async def test_empty_library_import_creates_booths_and_departments(client, tmp_path, monkeypatch, admin_headers):
-    """四表清空为 [] 后,直接导入含全新展台与部门的 Excel 应顺利入库且展台坐标互不重叠。"""
+    """四表清空为 [] 后,直接导入含全新展台与部门的 Excel 应顺利入库,且仅从「现场专家」生成展台专家(不含第一贡献人)。"""
     from app.data_store import save_library
 
     monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
     save_library({"techs": [], "booths": [], "experts": [], "departments": []})
 
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="R001", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="张三、李四"),
-        make_tech_row(技术编号="R002", 部门="新部门乙", 展台编号="N02", 技术第一贡献人="王五"),
-        make_tech_row(技术编号="R003", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="张三"),
+        make_tech_row(技术编号="R001", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="贡献甲", 现场专家="张三、李四"),
+        make_tech_row(技术编号="R002", 部门="新部门乙", 展台编号="N02", 技术第一贡献人="贡献乙", 现场专家="王五"),
+        make_tech_row(技术编号="R003", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="贡献丙", 现场专家="张三"),
     ])
     validate_body = (await upload(client, content, headers=admin_headers)).json()
     assert validate_body["summary"]["error"] == 0
@@ -398,11 +401,13 @@ async def test_empty_library_import_creates_booths_and_departments(client, tmp_p
     assert len(lib["techs"]) == 3
     assert {b["id"] for b in lib["booths"]} == {"N01", "N02"}
     assert set(lib["departments"]) == {"新部门甲", "新部门乙"}
-    assert [(e["id"], e["name"], e["booth_id"]) for e in lib["experts"]] == [
-        ("E001", "张三", "N01"),
-        ("E002", "李四", "N01"),
-        ("E003", "王五", "N02"),
+    assert [(e["id"], e["name"], e["booth_id"], e["title"]) for e in lib["experts"]] == [
+        ("E001", "张三", "N01", "现场专家"),
+        ("E002", "李四", "N01", "现场专家"),
+        ("E003", "王五", "N02", "现场专家"),
     ]
+    # 第一贡献人保留在 tech.contributor，不得混入 experts.json
+    assert all(e["name"] not in {"贡献甲", "贡献乙", "贡献丙"} for e in lib["experts"])
     b1, b2 = lib["booths"]
     assert (b1["x"], b1["y"]) != (b2["x"], b2["y"])
 
@@ -610,4 +615,82 @@ async def test_import_validate_offloads_parse_workbook_to_thread(client, admin_h
     r = await upload(client, content, headers=admin_headers)
     assert r.status_code == 200
     assert admin_router.parse_workbook in called
+
+
+async def test_validate_and_commit_require_onsite_experts(client, isolated_lib, admin_headers):
+    """「现场专家」为强校验必填项:空值、纯空格或仅分隔符均拦截,不得回退第一贡献人。"""
+    content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T081", 技术第一贡献人="张博士", 现场专家=""),
+        make_tech_row(技术编号="T082", 技术第一贡献人="李博士", 现场专家="   "),
+        make_tech_row(技术编号="T083", 技术第一贡献人="王博士", 现场专家="、、; "),
+    ])
+    val_resp = await upload(client, content, headers=admin_headers)
+    assert val_resp.status_code == 200
+    rows = val_resp.json()["rows"]
+    assert [r["status"] for r in rows] == ["error", "error", "error"]
+    for row in rows:
+        assert any("现场专家" in err for err in row["blocking_errors"])
+
+    before = library_snapshot(isolated_lib)
+    commit_resp = await client.post(
+        "/api/admin/import/commit",
+        json=commit_payload([
+            {"sheet": "tech", "data": make_commit_data(id="T081", contributor="张博士", onsite_experts="、 ")},
+        ]),
+        headers=admin_headers,
+    )
+    assert commit_resp.status_code == 400
+    assert "现场专家" in commit_resp.json()["detail"]
+    assert library_snapshot(isolated_lib) == before
+
+
+async def test_upsert_cleans_up_stale_onsite_experts_and_supports_multiple(client, tmp_path, monkeypatch, admin_headers):
+    """Upsert 修改现场专家或迁移展台时同步清理旧残留,同时保留同展台其他成果的现场专家并支持多人展示。"""
+    from app.data_store import experts_by_booth, save_library
+
+    monkeypatch.setenv("INNOVATION_DATA_DIR", str(tmp_path))
+    save_library({"techs": [], "booths": [], "experts": [], "departments": []})
+
+    # 1. 初次导入:A12 挂 2 项成果(现场专家:张三、李四 + 李四、王五 -> 去重为 3 人),B03 挂 1 项(赵六)
+    init_content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T101", 展台编号="A12", 技术第一贡献人="贡献A", 现场专家="张三、李四"),
+        make_tech_row(技术编号="T102", 展台编号="A12", 技术第一贡献人="贡献B", 现场专家="李四、王五"),
+        make_tech_row(技术编号="T103", 展台编号="B03", 技术第一贡献人="贡献C", 现场专家="赵六"),
+    ])
+    val1 = (await upload(client, init_content, headers=admin_headers)).json()
+    r1 = await client.post("/api/admin/import/commit", json={"rows": val1["rows"]}, headers=admin_headers)
+    assert r1.status_code == 200
+    lib1 = load_library()
+    assert [e["name"] for e in experts_by_booth(lib1, "A12")] == ["张三", "李四", "王五"]
+    assert [e["name"] for e in experts_by_booth(lib1, "B03")] == ["赵六"]
+
+    # 2. Upsert 修改 T101 的现场专家(张三、李四 -> 孙七):张三不再被 A12 任何成果引用应被清理;李四仍被 T102 引用应保留
+    upd1_content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T101", 展台编号="A12", 技术第一贡献人="贡献A新版", 现场专家="孙七"),
+    ])
+    val2 = (await upload(client, upd1_content, headers=admin_headers)).json()
+    r2 = await client.post("/api/admin/import/commit", json={"rows": val2["rows"]}, headers=admin_headers)
+    assert r2.status_code == 200
+    assert r2.json()["added"]["experts"] == ["孙七"]
+    assert r2.json()["removed"]["experts"] == ["张三"]
+    lib2 = load_library()
+    assert [e["name"] for e in experts_by_booth(lib2, "A12")] == ["李四", "王五", "孙七"]
+    assert all(e["name"] != "贡献A新版" for e in lib2["experts"])
+
+    # 3. Upsert 将 T101 从 A12 迁移到 B03(现场专家:孙七、周八):A12 清理孙七,B03 合并为多人(赵六、孙七、周八)
+    upd2_content = build_workbook(tech_rows=[
+        make_tech_row(技术编号="T101", 展台编号="B03", 技术第一贡献人="贡献A新版", 现场专家="孙七、周八"),
+    ])
+    val3 = (await upload(client, upd2_content, headers=admin_headers)).json()
+    r3 = await client.post("/api/admin/import/commit", json={"rows": val3["rows"]}, headers=admin_headers)
+    assert r3.status_code == 200
+    assert r3.json()["added"]["experts"] == ["孙七", "周八"]
+    assert r3.json()["removed"]["experts"] == ["孙七"]
+    lib3 = load_library()
+    assert [e["name"] for e in experts_by_booth(lib3, "A12")] == ["李四", "王五"]
+    assert [e["name"] for e in experts_by_booth(lib3, "B03")] == ["赵六", "孙七", "周八"]
+    detail_b03 = (await client.get("/api/techs/T101")).json()
+    assert [e["name"] for e in detail_b03["experts"]] == ["赵六", "孙七", "周八"]
+    assert detail_b03["tech"]["contributor"] == "贡献A新版"
+
 

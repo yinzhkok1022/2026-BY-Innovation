@@ -107,7 +107,7 @@ async def test_validate_ppt_endpoint(client, isolated_lib, admin_headers):
     assert body["match"] is None
     assert body["row"]["status"] == "error"
     errors = ";".join(body["row"]["errors"])
-    assert "技术编号" in errors and "展台编号" in errors
+    assert "技术编号" in errors and "展台编号" in errors and "现场专家" in errors
 
     matched_content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])
     r2 = await upload_ppt(client, matched_content, admin_headers)
@@ -152,17 +152,18 @@ async def test_validate_ppt_rejects_oversized(client, isolated_lib, admin_header
 
 
 async def test_ppt_revalidate_endpoint(client, isolated_lib, admin_headers):
-    """编辑后的卡片提交前必须在服务端重新校验:缺展台编号报错,新展台编号提示自动占位,AI全栈需填分类。"""
+    """编辑后的卡片提交前必须在服务端重新校验:缺展台编号/现场专家报错,新展台编号提示自动占位,AI全栈需填分类。"""
     fields = {"id": "T021", "name": "AI视觉质检", "department": "质量控制部",
-              "field": "人工智能", "summary": "简介", "booth_id": "",
+              "field": "人工智能", "summary": "简介", "onsite_experts": "", "booth_id": "",
               "zone": "AI全栈", "sub_zone": "应用"}
     r = await client.post("/api/admin/import/ppt/revalidate",
                           json={"fields": fields}, headers=admin_headers)
     assert r.status_code == 200
     row = r.json()["row"]
     assert row["status"] == "error"
-    assert any("展台编号" in e for e in row["errors"])
+    assert any("展台编号" in e and "现场专家" in e for e in row["errors"])
 
+    fields["onsite_experts"] = "张专家"
     fields["booth_id"] = "Z99"
     r = await client.post("/api/admin/import/ppt/revalidate",
                           json={"fields": fields}, headers=admin_headers)
@@ -192,7 +193,7 @@ async def test_ppt_commit_flow(client, isolated_lib, admin_headers):
     content = build_pptx([{"title": "AI视觉质检", "texts": ["质量控制部"]}])
     fields = (await upload_ppt(client, content, admin_headers)).json()["fields"]
     # 服务端复核要求必填齐全:与真实 UI 一致,管理员补全后才能提交
-    fields.update({"id": "T021", "booth_id": "A12", "field": "人工智能", "summary": "测试简介"})
+    fields.update({"id": "T021", "booth_id": "A12", "field": "人工智能", "summary": "测试简介", "onsite_experts": "王现场"})
     row = {"row_id": 1, "sheet": "tech", "status": "ok", "errors": [], "data": fields}
     r = await client.post("/api/admin/import/commit",
                           json={"rows": [row]}, headers=admin_headers)

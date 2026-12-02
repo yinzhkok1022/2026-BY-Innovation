@@ -93,7 +93,7 @@ function goTech(techId) {
           />
           <p class="map-canvas__tip">
             <AppIcon name="map" :size="15" />
-            点击展区筛选或轻点展台查看技术成果与在场专家
+            点击展区筛选或轻点展台查看技术成果与现场专家
           </p>
         </div>
 
@@ -121,7 +121,7 @@ function goTech(techId) {
             </li>
           </ul>
 
-          <h3>在场专家({{ selected.experts.length }})</h3>
+          <h3>现场专家({{ selected.experts.length }})</h3>
           <ul class="booth-panel__list booth-panel__experts">
             <li v-for="expert in selected.experts" :key="expert.id">
               <strong>{{ expert.name }}</strong>
@@ -134,7 +134,7 @@ function goTech(techId) {
           <div class="booth-panel__empty-icon">
             <AppIcon name="map" :size="26" />
           </div>
-          <p>从地图中选择一个展台,查看这里的技术成果与交流专家。</p>
+          <p>从地图中选择一个展台,查看这里的技术成果与现场专家。</p>
         </aside>
       </div>
     </div>

@@ -13,8 +13,18 @@ const REQUIRED_FIELDS = [
   ['department', '所属部门'],
   ['field', '技术领域'],
   ['summary', '技术简介'],
+  ['onsite_experts', '现场专家'],
   ['booth_id', '展台编号'],
 ]
+
+function hasValidRequiredValue(key, raw) {
+  const text = String(raw || '').trim()
+  if (!text) return false
+  if (key === 'onsite_experts') {
+    return text.split(/[、，,/;；\n]+/).some((part) => part.trim().length > 0)
+  }
+  return true
+}
 
 const PPT_DETAIL_KEYS = ['core_tech', 'scenarios', 'advantages', 'cases']
 
@@ -53,7 +63,7 @@ function cardErrors(card) {
       localErrors.push('请选择要补充的已有技术成果')
     }
   } else {
-    const missing = REQUIRED_FIELDS.filter(([key]) => !String(card.fields[key] || '').trim())
+    const missing = REQUIRED_FIELDS.filter(([key]) => !hasValidRequiredValue(key, card.fields[key]))
       .map(([, label]) => label)
     if (missing.length) {
       localErrors.push(`必填字段缺失: ${missing.join('、')}`)
@@ -124,6 +134,7 @@ function applyTargetTech(card, techId) {
   card.fields.field = target.field || card.pptFields.field || ''
   card.fields.booth_id = target.booth_id || card.pptFields.booth_id || ''
   card.fields.contributor = target.contributor || card.pptFields.contributor || ''
+  card.fields.onsite_experts = target.onsite_experts || card.pptFields.onsite_experts || ''
   card.fields.summary = target.summary || card.pptFields.summary || ''
   card.fields.problems = target.problems || card.pptFields.problems || ''
   for (const key of PPT_DETAIL_KEYS) {
@@ -443,6 +454,7 @@ onBeforeUnmount(() => {
           <span>领域：{{ targetTech(card).field }}</span>
           <span>展台：{{ targetTech(card).booth_id }}</span>
           <span v-if="targetTech(card).contributor">第一贡献人：{{ targetTech(card).contributor }}</span>
+          <span v-if="targetTech(card).onsite_experts">现场专家：{{ targetTech(card).onsite_experts }}</span>
           <span v-if="targetTech(card).media?.length">当前已有 {{ targetTech(card).media.length }} 张图示</span>
         </div>
 
@@ -497,7 +509,14 @@ onBeforeUnmount(() => {
             <el-form-item label="第一贡献人">
               <el-input
                 v-model="card.fields.contributor"
-                placeholder="选填,可自动收录为展台专家"
+                placeholder="选填,仅记录成果第一技术贡献人"
+                @update:model-value="onCardEdit(card)"
+              />
+            </el-form-item>
+            <el-form-item label="现场专家" required>
+              <el-input
+                v-model="card.fields.onsite_experts"
+                placeholder="必填,多位用顿号（、）分隔"
                 @update:model-value="onCardEdit(card)"
               />
             </el-form-item>
@@ -634,7 +653,10 @@ onBeforeUnmount(() => {
               自动创建占位展台:{{ commitResult.added.booths.join('、') }}
             </p>
             <p v-if="commitResult.added.experts?.length">
-              自动收录驻场专家:{{ commitResult.added.experts.join('、') }}
+              自动收录现场专家:{{ commitResult.added.experts.join('、') }}
+            </p>
+            <p v-if="commitResult.removed?.experts?.length">
+              已清理旧现场专家:{{ commitResult.removed.experts.join('、') }}
             </p>
             <p v-if="commitResult.added.departments.length">
               新增部门:{{ commitResult.added.departments.join('、') }}

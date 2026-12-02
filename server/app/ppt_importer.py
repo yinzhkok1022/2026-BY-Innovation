@@ -50,7 +50,7 @@ TECH_FIELDS = (
     "id", "name", "department", "field", "summary", "core_tech",
     "problems", "scenarios", "advantages", "cases", "booth_id",
     "zone", "sub_zone",
-    "contributor", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
+    "contributor", "onsite_experts", "promotion", "recommend_reason", "tech_demands", "cooperation_mode",
 )
 
 _MAX_LLM_TEXT_CHARS = 8000

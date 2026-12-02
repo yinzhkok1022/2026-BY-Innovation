@@ -95,7 +95,7 @@ function rowClass({ row }) {
       <div class="import-page__template-row">
         <el-button type="primary" @click="onDownloadTemplate">下载模板</el-button>
         <p class="import-page__template-tip">
-          必填列:技术编号、部门、标题、技术领域、技术简介、展台编号;建议填写「展区」(AI全栈/安全/生态/综合)与「展区分类」(仅AI全栈:辅助研发/基础设施/应用);「分部推荐排序」「技术展联系人」两列导入时自动忽略不保存。
+          必填列:技术编号、部门、标题、技术领域、技术简介、现场专家(多位可用顿号分隔)、展台编号;建议填写「展区」(AI全栈/安全/生态/综合)与「展区分类」(仅AI全栈:辅助研发/基础设施/应用);「分部推荐排序」「技术展联系人」两列导入时自动忽略不保存。
         </p>
       </div>
     </el-card>
@@ -182,6 +182,9 @@ function rowClass({ row }) {
         <el-table-column label="第一贡献人" width="104">
           <template #default="{ row }">{{ row.data?.contributor || '—' }}</template>
         </el-table-column>
+        <el-table-column label="现场专家" width="120">
+          <template #default="{ row }">{{ row.data?.onsite_experts || '—' }}</template>
+        </el-table-column>
         <el-table-column label="展台" width="80">
           <template #default="{ row }">{{ row.data?.booth_id || '—' }}</template>
         </el-table-column>
@@ -221,7 +224,10 @@ function rowClass({ row }) {
               自动创建占位展台:{{ commitResult.added.booths.join('、') }}
             </p>
             <p v-if="commitResult.added.experts?.length">
-              自动收录驻场专家:{{ commitResult.added.experts.join('、') }}
+              自动收录现场专家:{{ commitResult.added.experts.join('、') }}
+            </p>
+            <p v-if="commitResult.removed?.experts?.length">
+              已清理旧现场专家:{{ commitResult.removed.experts.join('、') }}
             </p>
             <p v-if="commitResult.added.departments.length">
               新增部门:{{ commitResult.added.departments.join('、') }}

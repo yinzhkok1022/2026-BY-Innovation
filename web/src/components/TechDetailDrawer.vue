@@ -259,7 +259,7 @@ function openChatPanel() {
                 <section v-if="experts.length" class="info-card">
                   <h3>
                     <span class="icon-badge"><AppIcon name="dept" :size="16" /></span>
-                    去展台找谁交流（{{ experts.length }} 位专家）
+                    现场专家（{{ experts.length }} 位）
                   </h3>
                   <ul class="expert-cards">
                     <li v-for="expert in experts" :key="expert.id" class="expert-card">

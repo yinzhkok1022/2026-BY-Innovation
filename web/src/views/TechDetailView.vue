@@ -174,7 +174,7 @@ function askQuestion(question) {
             <section class="answer-block kiosk-glass">
               <h3>
                 <span class="icon-badge"><AppIcon name="map" :size="15" /></span>
-                去哪个展台找谁
+                展台与现场专家<span v-if="experts.length">（{{ experts.length }} 位）</span>
               </h3>
               <div class="booth-box">
                 <div class="booth-box__info">

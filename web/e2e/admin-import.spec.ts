@@ -109,6 +109,7 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await expect(page.locator('.el-table__row')).toHaveCount(1)
     await expect(page.getByText('创新实验室').first()).toBeVisible()
     await expect(page.getByText('王博士').first()).toBeVisible()
+    await expect(page.getByText('林现场').first()).toBeVisible()
     await expect(page.getByRole('button', { name: '确认导入' })).toBeEnabled()
     // 提交导入
     await page.getByRole('button', { name: '确认导入' }).click()
@@ -129,10 +130,12 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await page.getByTestId('match-submit-btn').click()
     const firstCard = page.locator('.match-cards-stack article').first()
     await expect(firstCard.getByRole('heading')).toHaveText('量子密钥分发演示系统')
-    // 新成果详情页展示新字段,且关联既有展台与专家,忽略列不出现
+    // 新成果详情页展示新字段,第一贡献人与现场专家清晰分离,忽略列不出现
     await page.goto('/tech/T021')
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('量子密钥分发演示系统')
     await expect(page.locator('.tech-detail__contributor')).toContainText('王博士')
+    await expect(page.locator('.expert-list')).toContainText('林现场')
+    await expect(page.locator('.expert-list')).not.toContainText('王博士')
     await expect(page.getByText('抗量子计算攻击,理论安全性有物理保证。')).toBeVisible()
     await expect(page.getByText('已在实验室完成 50 公里光纤链路演示,可推广至政务与金融专线。')).toBeVisible()
     await expect(page.getByText('跨部门联合试点与原型共建')).toBeVisible()
@@ -163,13 +166,20 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await confirmBtn.click()
     await expect(page.locator('.import-page__result')).toContainText('更新已有技术成果 1 项')
 
-    // 3. 验证前台详情页:Excel 台账字段已更新,且此前 PPT 细节与 2 张图示完整保留
+    // 3. 验证前台详情页:Excel 台账字段已更新,且此前 PPT 细节与 2 张图示完整保留,同时旧展台残留现场专家已清理
     await page.goto('/tech/T001')
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('自适应协作机器人系统Pro')
     await expect(page.locator('.tech-detail__contributor')).toContainText('陈总工')
     await expect(page.locator('.booth-box__no')).toContainText('B03')
+    await expect(page.locator('.expert-list')).toContainText('周现场')
+    await expect(page.locator('.expert-list')).not.toContainText('陈总工')
     await expect(page.getByText('七自由度自适应力控与端边云推理算法')).toBeVisible()
     await expect(page.getByTestId('tech-media-gallery')).toContainText('共 2 张')
+
+    // 原展台 A12 上因 T001 迁走,旧现场专家张老师已清理,仅保留 T004 的李工
+    await page.goto('/tech/T004')
+    await expect(page.locator('.expert-list')).toContainText('李工')
+    await expect(page.locator('.expert-list')).not.toContainText('张老师')
   })
 
   test('管理后台一键清空全部数据同步清理媒体目录并支持退出登录', async ({ page }) => {

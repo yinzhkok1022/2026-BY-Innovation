@@ -34,7 +34,7 @@ async function loadStats() {
 async function onClearLibrary() {
   try {
     await ElMessageBox.confirm(
-      '将清空全部技术成果、展台、专家与部门数据，且不可恢复。确认继续吗？',
+      '将清空全部技术成果、展台、现场专家与部门数据，且不可恢复。确认继续吗？',
       '清空全部数据',
       {
         type: 'warning',
@@ -63,7 +63,7 @@ onMounted(loadStats)
 const cards = [
   { key: 'tech_count', label: '技术成果总数', icon: 'flask', tone: 'blue' },
   { key: 'booth_count', label: '展台数量', icon: 'map', tone: 'violet' },
-  { key: 'expert_count', label: '专家数量', icon: 'dept', tone: 'sky' },
+  { key: 'expert_count', label: '现场专家数量', icon: 'dept', tone: 'sky' },
   { key: 'department_count', label: '部门数量', icon: 'booth', tone: 'emerald' },
   { key: 'search_count', label: '累计搜索次数', icon: 'search', tone: 'amber' },
 ]
@@ -134,7 +134,7 @@ async function onLogout() {
     <div v-if="stats" class="admin-maintenance">
       <div class="admin-maintenance__info">
         <strong>数据维护</strong>
-        <span>清空后技术成果、展台、专家与部门数量均归零，可直接通过 Excel 或 PPT 导入真实数据。</span>
+        <span>清空后技术成果、展台、现场专家与部门数量均归零，可直接通过 Excel 或 PPT 导入真实数据。</span>
       </div>
       <el-button
         type="danger"
