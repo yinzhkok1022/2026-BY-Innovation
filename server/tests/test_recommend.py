@@ -1120,6 +1120,89 @@ def test_ttl_cache_evicts_lru_beyond_max_entries():
     assert rec_mod._cache_get(("q_overflow",)) is not None
 
 
+async def test_zone_tags_only_recommend_matches_booth_zone_precisely(client):
+    """仅勾选展区分类标签(零打字)时,精准召回对应展区与 AI全栈子分类的成果。"""
+    # 生态展区(seed_data 中 C07/C10)
+    r_eco = await client.post("/api/recommend", json={"query": "", "tags": ["生态"]})
+    assert r_eco.status_code == 200
+    eco_cards = r_eco.json()["cards"]
+    assert len(eco_cards) >= 1
+    assert all(c["booth_id"] in {"C07", "C10"} for c in eco_cards)
+
+    # AI全栈 · 辅助研发(seed_data 中 E05),不误命中同 AI全栈 下的应用/基础设施展台
+    r_dev = await client.post("/api/recommend", json={"query": "", "tags": ["AI全栈 · 辅助研发"]})
+    assert r_dev.status_code == 200
+    dev_cards = r_dev.json()["cards"]
+    assert len(dev_cards) >= 1
+    assert all(c["booth_id"] == "E05" for c in dev_cards)
+
+    # 无空格中间点写法与带空格写法等价
+    r_infra = await client.post("/api/recommend", json={"query": "", "tags": ["AI全栈·基础设施"]})
+    assert r_infra.status_code == 200
+    infra_cards = r_infra.json()["cards"]
+    assert len(infra_cards) >= 1
+    assert all(c["booth_id"] in {"D02", "D06"} for c in infra_cards)
+
+
+def test_zone_tag_acts_as_weighted_boost_not_hard_filter():
+    """勾选展区标签与文字组合时,同展区相关成果加权靠前,但不硬性剔除跨区高相关候选。"""
+    from app.recommend import _coarse_candidates
+
+    lib = {
+        "techs": [
+            {
+                "id": "T1",
+                "name": "跨区质检系统",
+                "field": "人工智能",
+                "tags": ["视觉质检"],
+                "summary": "表面缺陷质检系统",
+                "booth_id": "A01",
+            },
+            {
+                "id": "T2",
+                "name": "安全区质检审计",
+                "field": "安全",
+                "tags": ["视觉质检"],
+                "summary": "面向质检数据的安全审计系统",
+                "booth_id": "B01",
+            },
+        ],
+        "booths": [
+            {"id": "A01", "name": "A01", "zone": "AI全栈", "sub_zone": "应用"},
+            {"id": "B01", "name": "B01", "zone": "安全", "sub_zone": ""},
+        ],
+        "experts": [],
+        "departments": [],
+    }
+    candidates = _coarse_candidates("视觉质检", lib, tags=["安全"])
+    assert [t["id"] for t in candidates] == ["T2", "T1"]
+
+
+async def test_llm_prompt_includes_booth_zone_and_fingerprint_tracks_zone_change(client, monkeypatch):
+    """LLM 候选摘要携带展区标签,且修改展台展区后库指纹变化自动失效缓存。"""
+    from app.data_store import load_library
+    from app.recommend import _lib_fingerprint
+
+    captured_prompts: list[str] = []
+
+    async def fake(system, user, mock):
+        captured_prompts.append(user)
+        return {"tech_ids": ["T003"], "scores": {"T003": 92}, "reasons": {"T003": "符合生态展区储能方向"}}
+
+    monkeypatch.setattr("app.recommend.complete_json", fake)
+    monkeypatch.setattr("app.recommend.settings", Settings(mock_ai=False))
+
+    resp = await client.post("/api/recommend", json={"query": "", "tags": ["生态"]})
+    assert resp.status_code == 200
+    assert captured_prompts and '"zone":"生态"' in captured_prompts[0]
+
+    lib1 = load_library()
+    lib2 = load_library()
+    lib2["booths"][0]["sub_zone"] = "辅助研发" if lib2["booths"][0].get("sub_zone") != "辅助研发" else "基础设施"
+    assert _lib_fingerprint(lib1) != _lib_fingerprint(lib2)
+
+
+
 
 
 

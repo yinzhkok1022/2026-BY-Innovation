@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { fetchBooths, fetchHotTags, fetchQuickPrompts, fetchTechs, recommendStream } from '../api'
+import { fetchBooths, fetchQuickPrompts, fetchTechs, recommendStream } from '../api'
 import { isAbortError } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import ChatPanel from '../components/ChatPanel.vue'
@@ -11,7 +11,8 @@ import QuickExploreDrawer from '../components/QuickExploreDrawer.vue'
 import TechDetailDrawer from '../components/TechDetailDrawer.vue'
 import { useVirtualKeyboard } from '../composables/useVirtualKeyboard'
 import { useChat } from '../stores/chat'
-import { applyQuickPrompt, buildMatchPayload, buildTagBuckets, canSubmitMatch, matchModeMeta } from '../utils/matchQuery'
+import { applyQuickPrompt, buildMatchPayload, canSubmitMatch, matchModeMeta } from '../utils/matchQuery'
+import { ZONE_DEMAND_TAGS } from '../utils/zonePalette'
 
 const DEFAULT_LOADING_SUBTITLE = '融合关键词粗排与大模型语义理解，为您锁定最契合的技术与展台'
 
@@ -30,7 +31,6 @@ const message = ref('')
 const matchMode = ref('')
 
 const allTechs = ref([])
-const hotTags = ref([])
 const quickPrompts = ref([])
 const booths = ref([])
 const loadError = ref(false)
@@ -55,14 +55,12 @@ function abortActiveStream() {
 async function loadLibraryData() {
   loadError.value = false
   try {
-    const [techs, tags, prompts, boothList] = await Promise.all([
+    const [techs, prompts, boothList] = await Promise.all([
       fetchTechs(),
-      fetchHotTags(),
       fetchQuickPrompts(),
       fetchBooths(),
     ])
     allTechs.value = techs
-    hotTags.value = tags
     quickPrompts.value = prompts
     booths.value = boothList
   } catch {
@@ -81,7 +79,10 @@ const boothNameById = computed(() =>
   Object.fromEntries(booths.value.map((b) => [b.id, b.name])),
 )
 
-const tagBuckets = computed(() => buildTagBuckets(hotTags.value, allTechs.value, 7))
+const isBusy = computed(() => matching.value || refining.value)
+const showRefiningBanner = computed(
+  () => refining.value && !matching.value && searched.value && cards.value.length > 0,
+)
 
 // 初始待机态精选 3 项代表成果(T001-T003),确保展厅开屏饱满不留白
 const featuredCards = computed(() =>
@@ -136,7 +137,7 @@ function clearQuery() {
 }
 
 async function runMatch() {
-  if (matching.value || !canSubmitMatch(query.value, selectedTags.value)) return
+  if (isBusy.value || !canSubmitMatch(query.value, selectedTags.value)) return
   const payload = buildMatchPayload(query.value, selectedTags.value)
   abortActiveStream()
   const controller = new AbortController()
@@ -214,7 +215,7 @@ async function runMatch() {
 }
 
 function onQuickPrompt(text) {
-  if (matching.value) return
+  if (isBusy.value) return
   const next = applyQuickPrompt(text)
   query.value = next.query
   selectedTags.value = next.selectedTags
@@ -222,6 +223,7 @@ function onQuickPrompt(text) {
 }
 
 function pickTagAndMatch(tag) {
+  if (isBusy.value) return
   if (!selectedTags.value.includes(tag)) {
     selectedTags.value = [tag]
   }
@@ -286,10 +288,10 @@ function openTechFromExplore(techId) {
         <DemandInputPanel
           :query="query"
           :selected-tags="selectedTags"
-          :primary-tags="tagBuckets.primary"
-          :extra-tags="tagBuckets.extra"
+          :zone-tags="ZONE_DEMAND_TAGS"
           :quick-prompts="quickPrompts"
           :matching="matching"
+          :refining="refining"
           :keyboard-open="isKeyboardOpen"
           @update:query="query = $event"
           @toggle-tag="toggleTag"
@@ -322,7 +324,16 @@ function openTechFromExplore(techId) {
             <span class="stepper__dot"><AppIcon name="check" :size="13" /></span>
             <span>智能匹配</span>
           </li>
-          <li :class="['stepper__line', { 'stepper__line--lit': activeStep >= 3 }]" aria-hidden="true" />
+          <li
+            :class="[
+              'stepper__line',
+              {
+                'stepper__line--lit': activeStep >= 3,
+                'stepper__line--flowing': refining && !matching,
+              },
+            ]"
+            aria-hidden="true"
+          />
           <li :class="['stepper__item', { 'stepper__item--done': activeStep >= 3, 'stepper__item--active': activeStep === 3 }]">
             <span class="stepper__dot"><AppIcon name="check" :size="13" /></span>
             <span>推荐结果</span>
@@ -336,6 +347,9 @@ function openTechFromExplore(techId) {
           </div>
           <div class="results-head__text">
             <h2 v-if="matching">正在分析需求并智能匹配成果库…</h2>
+            <h2 v-else-if="showRefiningBanner">
+              AI 正在深度匹配中，已先展示 <span class="results-head__num">{{ cards.length }}</span> 项初步结果
+            </h2>
             <h2 v-else-if="searched && cards.length > 0">
               为你找到 <span class="results-head__num">{{ cards.length }}</span> 个最佳合作推荐
             </h2>
@@ -346,6 +360,9 @@ function openTechFromExplore(techId) {
             </h2>
 
             <p v-if="matching">{{ loadingSubtitle || DEFAULT_LOADING_SUBTITLE }}</p>
+            <p v-else-if="showRefiningBanner" class="results-head__refining-tip">
+              以下为关键词快速粗排预览，大模型精排完成后将自动刷新排序、匹配度与推荐理由
+            </p>
             <div v-else-if="searched && cards.length > 0" class="results-head__subrow">
               <span
                 v-if="modeMeta"
@@ -360,15 +377,41 @@ function openTechFromExplore(techId) {
               </p>
             </div>
             <p v-else-if="searched && cards.length === 0">
-              {{ message || '可以换个说法描述，或点选下方热门标签直接探索' }}
+              {{ message || '可以换个说法描述，或点选下方展区标签直接探索' }}
             </p>
             <p v-else-if="!allTechs.length">请先前往管理后台导入真实技术成果，导入后即可开启智能撮合</p>
-            <p v-else>在左侧手写描述需求、点击快捷提问词或勾选标签，AI 即刻为您精准撮合</p>
+            <p v-else>在左侧手写描述需求、点击快捷提问词或勾选展区标签，AI 即刻为您精准撮合</p>
           </div>
         </header>
 
-        <!-- 核心推荐卡片区(1080p 一屏承载 3 张卡免滚动) -->
-        <div class="results-body">
+        <!-- 粗排阶段显性 AI 深度匹配进度横幅 -->
+        <div
+          v-if="showRefiningBanner"
+          class="refining-banner"
+          role="status"
+          aria-live="polite"
+          data-testid="refining-banner"
+        >
+          <div class="refining-banner__row">
+            <span class="refining-banner__spinner" aria-hidden="true" />
+            <span
+              class="match-mode-badge match-mode-badge--refining"
+              data-testid="match-mode-badge"
+            >
+              <AppIcon name="spark" :size="13" />
+              <span>{{ modeMeta?.label || 'AI 深度匹配中' }}</span>
+            </span>
+            <span class="refining-banner__text">
+              {{ modeMeta?.desc || '大模型正在深度语义分析与精排，完成后将自动刷新排序与推荐理由…' }}
+            </span>
+          </div>
+          <div class="refining-banner__track" aria-hidden="true">
+            <div class="refining-banner__bar" />
+          </div>
+        </div>
+
+        <!-- 核心推荐卡片区(1080p 一屏承载 3 张卡免滚动，紧凑视口自动纵向滚动防遮挡) -->
+        <div class="results-body kiosk-scroll">
           <div v-if="matching" class="kiosk-skeletons" aria-label="正在加载推荐结果">
             <div v-for="i in 3" :key="i" class="kiosk-skeleton">
               <div class="kiosk-skeleton__icon" />
@@ -387,16 +430,17 @@ function openTechFromExplore(techId) {
           </div>
 
           <div v-else-if="searched && cards.length === 0" class="results-empty">
-            <p>试试以下高频方向，一键发现对应展台与专家：</p>
+            <p>试试以下展区方向，一键发现对应展台与专家：</p>
             <div class="results-empty__tags">
               <button
-                v-for="tag in tagBuckets.primary.slice(0, 6)"
-                :key="tag"
+                v-for="tag in ZONE_DEMAND_TAGS"
+                :key="tag.label"
                 type="button"
                 class="results-empty__tag"
-                @click="pickTagAndMatch(tag)"
+                :disabled="isBusy"
+                @click="pickTagAndMatch(tag.label)"
               >
-                {{ tag }}
+                {{ tag.label }}
               </button>
             </div>
           </div>
@@ -410,8 +454,9 @@ function openTechFromExplore(techId) {
               v-for="card in displayCards"
               :key="card.tech_id"
               :card="card"
-              :is-best="searched && card.rank === 1"
+              :is-best="searched && !refining && card.rank === 1"
               :is-matched="searched"
+              :refining="refining"
               @detail="openDetail"
             />
           </div>
@@ -586,6 +631,12 @@ function openTechFromExplore(techId) {
   box-shadow: 0 0 10px rgba(34, 211, 238, 0.55);
 }
 
+.stepper__line--flowing {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.25) 0%, #22d3ee 48%, #a855f7 68%, rgba(96, 165, 250, 0.22) 100%);
+  background-size: 220% 100%;
+  animation: refiningFlow 1.4s linear infinite;
+}
+
 /* 结果主标题区 */
 .results-head {
   display: flex;
@@ -644,6 +695,10 @@ function openTechFromExplore(techId) {
   color: var(--kiosk-gold) !important;
 }
 
+.results-head__refining-tip {
+  color: #a5f3fc !important;
+}
+
 .results-head__subrow {
   margin-top: 4px;
   display: flex;
@@ -654,6 +709,77 @@ function openTechFromExplore(techId) {
 
 .results-head__subrow p {
   margin-top: 0;
+}
+
+/* 粗排阶段 AI 深度匹配显性横幅 */
+.refining-banner {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: linear-gradient(95deg, rgba(14, 165, 233, 0.22) 0%, rgba(59, 130, 246, 0.24) 48%, rgba(124, 58, 237, 0.26) 100%);
+  border: 1.5px solid rgba(56, 189, 248, 0.62);
+  box-shadow: 0 0 24px rgba(34, 211, 238, 0.2), inset 0 1px 0 rgba(165, 243, 252, 0.28);
+}
+
+.refining-banner__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.refining-banner__spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(165, 243, 252, 0.28);
+  border-top-color: #22d3ee;
+  border-right-color: #a855f7;
+  animation: refiningSpin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+
+.refining-banner__text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #e0f2fe;
+  line-height: 1.4;
+}
+
+.refining-banner__track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(15, 34, 78, 0.72);
+  overflow: hidden;
+}
+
+.refining-banner__bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #06b6d4 0%, #38bdf8 50%, #a855f7 100%);
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.75);
+  animation: refiningSlide 1.4s ease-in-out infinite;
+}
+
+@keyframes refiningSpin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes refiningSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+
+@keyframes refiningFlow {
+  0% { background-position: 200% 0; }
+  100% { background-position: -20% 0; }
 }
 
 .match-mode-badge {
@@ -706,21 +832,25 @@ function openTechFromExplore(techId) {
   border: 1px solid rgba(251, 191, 36, 0.56);
 }
 
-/* 推荐卡片容器:3 张卡片在一屏内等比舒展 */
+/* 推荐卡片容器:1080p 一屏舒展，紧凑视口保留完整卡片高度并平滑滚动，杜绝标题被遮挡 */
 .results-body {
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 2px;
 }
 
 .match-cards-stack {
   display: grid;
-  grid-template-rows: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(3, minmax(min-content, 1fr));
   gap: clamp(10px, 1.35vh, 16px);
-  height: 100%;
+  flex: 1 0 auto;
   min-height: 0;
   min-width: 0;
 }

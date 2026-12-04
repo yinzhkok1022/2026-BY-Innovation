@@ -7,6 +7,7 @@ const props = defineProps({
   card: { type: Object, required: true },
   isBest: { type: Boolean, default: false },
   isMatched: { type: Boolean, default: false },
+  refining: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['detail'])
@@ -56,6 +57,7 @@ function openDetail() {
       {
         'match-card--best': isBest,
         'match-card--matched': isMatched,
+        'match-card--refining': refining,
       },
     ]"
     role="button"
@@ -101,7 +103,7 @@ function openDetail() {
 
       <p class="match-card__summary">{{ card.summary }}</p>
 
-      <div class="match-card__tags">
+      <div v-if="(card.tags || []).length" class="match-card__tags">
         <span v-for="tag in (card.tags || []).slice(0, 4)" :key="tag" class="kiosk-tag">
           {{ tag }}
         </span>
@@ -163,27 +165,55 @@ function openDetail() {
 <style scoped>
 .match-card {
   position: relative;
+  isolation: isolate;
   width: 100%;
   min-width: 0;
   overflow: hidden;
   display: flex;
-  align-items: center;
+  align-items: safe center;
   gap: clamp(14px, 1.5vw, 22px);
   padding: clamp(14px, 1.8vh, 20px) clamp(16px, 1.6vw, 24px);
   border-radius: 20px;
   background: var(--kiosk-card);
   border: 1.5px solid rgba(56, 189, 248, 0.24);
-  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.42), inset 0 1px 0 rgba(125, 211, 252, 0.14);
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.38), inset 0 1px 0 rgba(125, 211, 252, 0.14);
   cursor: pointer;
   transition: transform 0.2s var(--ease-out), border-color 0.22s, background 0.22s, box-shadow 0.22s;
   min-height: 0;
+}
+
+.match-card--refining {
+  border-style: dashed;
+  border-color: rgba(56, 189, 248, 0.52);
+  opacity: 0.92;
+}
+
+.match-card--refining::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 24%,
+    rgba(56, 189, 248, 0.1) 48%,
+    rgba(168, 85, 247, 0.08) 54%,
+    transparent 76%
+  );
+  transform: translateX(-100%);
+  animation: cardRefiningSweep 2.1s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes cardRefiningSweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(120%); }
 }
 
 .match-card:hover {
   transform: translateY(-2px);
   border-color: rgba(56, 189, 248, 0.58);
   background: var(--kiosk-card-hover);
-  box-shadow: 0 14px 34px rgba(2, 6, 23, 0.52), 0 0 22px rgba(56, 189, 248, 0.2);
+  box-shadow: 0 12px 28px rgba(2, 6, 23, 0.46), 0 0 22px rgba(56, 189, 248, 0.2);
 }
 
 .match-card:active {
@@ -191,12 +221,12 @@ function openDetail() {
 }
 
 .match-card--best {
-  padding-top: clamp(20px, 2.3vh, 26px);
+  padding-top: clamp(26px, 2.6vh, 30px);
   background: var(--kiosk-grad-best);
   border-color: var(--kiosk-border-bright);
   box-shadow:
-    0 0 30px rgba(34, 211, 238, 0.28),
-    0 16px 38px rgba(2, 6, 23, 0.56),
+    0 0 24px rgba(34, 211, 238, 0.24),
+    0 10px 26px rgba(2, 6, 23, 0.46),
     inset 0 1px 0 rgba(165, 243, 252, 0.36);
 }
 
@@ -232,7 +262,7 @@ function openDetail() {
 .match-card__body {
   flex: 1 1 0;
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -242,14 +272,17 @@ function openDetail() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 6px 10px;
 }
 
 .match-card__name {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: clamp(18px, 1.35vw, 22px);
   font-weight: 800;
   color: #ffffff;
-  line-height: 1.25;
+  line-height: 1.28;
 }
 
 .match-card__meta {

@@ -62,3 +62,19 @@ export function zoneColor(booths, zone, subZone = '') {
 export function subZoneColor(subZone) {
   return AI_SUBZONE_COLORS[subZone] || CANONICAL_ZONE_COLORS[AI_STACK_ZONE]
 }
+
+/** 首页「需求标签」展区分类选项（与展馆分区唯一权威口径保持一致） */
+export const ZONE_DEMAND_TAGS = [
+  ...AI_STACK_SUB_ZONES.map((subZone) => ({
+    label: formatZoneLabel(AI_STACK_ZONE, subZone),
+    zone: AI_STACK_ZONE,
+    subZone,
+    color: subZoneColor(subZone),
+  })),
+  ...MAIN_ZONES.filter((zone) => zone !== AI_STACK_ZONE).map((zone) => ({
+    label: formatZoneLabel(zone),
+    zone,
+    subZone: '',
+    color: CANONICAL_ZONE_COLORS[zone] || FALLBACK_COLOR,
+  })),
+]

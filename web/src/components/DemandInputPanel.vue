@@ -6,10 +6,10 @@ import { MAX_QUERY_LEN, canSubmitMatch } from '../utils/matchQuery'
 const props = defineProps({
   query: { type: String, default: '' },
   selectedTags: { type: Array, default: () => [] },
-  primaryTags: { type: Array, default: () => [] },
-  extraTags: { type: Array, default: () => [] },
+  zoneTags: { type: Array, default: () => [] },
   quickPrompts: { type: Array, default: () => [] },
   matching: { type: Boolean, default: false },
+  refining: { type: Boolean, default: false },
   keyboardOpen: { type: Boolean, default: false },
 })
 
@@ -24,16 +24,27 @@ const emit = defineEmits([
 
 const textareaEl = ref(null)
 const isComposing = ref(false)
-const showMoreTags = ref(false)
 const hintPulse = ref(false)
 
 let pulseTimer = null
 
+const isBusy = computed(() => props.matching || props.refining)
 const canSubmit = computed(() => canSubmitMatch(props.query, props.selectedTags))
 const charCount = computed(() => String(props.query || '').length)
-const extraSelectedCount = computed(() =>
-  props.extraTags.filter((tag) => props.selectedTags.includes(tag)).length,
+const normalizedZoneTags = computed(() =>
+  (props.zoneTags || [])
+    .map((item) =>
+      typeof item === 'string'
+        ? { label: item, color: '' }
+        : { label: String(item?.label || '').trim(), color: item?.color || '' },
+    )
+    .filter((item) => item.label),
 )
+const ctaLabel = computed(() => {
+  if (props.matching) return '正在智能匹配...'
+  if (props.refining) return 'AI 深度匹配中...'
+  return '一键匹配'
+})
 
 function onInput(event) {
   const value = String(event.target.value || '').slice(0, MAX_QUERY_LEN)
@@ -68,12 +79,12 @@ function onClearQuery() {
 }
 
 function onQuickPrompt(prompt) {
-  showMoreTags.value = false
+  if (isBusy.value) return
   emit('quick-prompt', prompt.query)
 }
 
 function triggerSubmit() {
-  if (props.matching) return
+  if (isBusy.value) return
   if (!canSubmit.value) {
     hintPulse.value = true
     if (pulseTimer) clearTimeout(pulseTimer)
@@ -83,7 +94,6 @@ function triggerSubmit() {
     focusTextarea()
     return
   }
-  showMoreTags.value = false
   emit('submit')
 }
 </script>
@@ -156,6 +166,7 @@ function triggerSubmit() {
             :key="item.id || idx"
             type="button"
             class="prompt-chip"
+            :disabled="isBusy"
             data-testid="quick-prompt-chip"
             @click="onQuickPrompt(item)"
           >
@@ -166,13 +177,13 @@ function triggerSubmit() {
       </div>
     </div>
 
-    <!-- 多选需求标签区 -->
+    <!-- 多选需求标签区（按展区分类展示） -->
     <div class="demand-tags">
       <div class="demand-tags__head">
         <div class="demand-tags__title">
           <span>需求标签</span>
           <span class="demand-tags__sub">
-            {{ selectedTags.length ? `（已选 ${selectedTags.length} 项）` : '（可多选，免打字直搜）' }}
+            {{ selectedTags.length ? `（已选 ${selectedTags.length} 项）` : '（按展区分类，可多选免打字）' }}
           </span>
         </div>
         <button
@@ -187,61 +198,23 @@ function triggerSubmit() {
 
       <div class="demand-tags__grid">
         <button
-          v-for="tag in primaryTags"
-          :key="tag"
+          v-for="tag in normalizedZoneTags"
+          :key="tag.label"
           type="button"
-          :class="['tag-chip', { 'tag-chip--active': selectedTags.includes(tag) }]"
-          :aria-pressed="selectedTags.includes(tag)"
-          @click="emit('toggle-tag', tag)"
+          :class="['tag-chip', { 'tag-chip--active': selectedTags.includes(tag.label) }]"
+          :aria-pressed="selectedTags.includes(tag.label)"
+          @click="emit('toggle-tag', tag.label)"
         >
-          <AppIcon v-if="selectedTags.includes(tag)" name="check" :size="15" />
-          <span>{{ tag }}</span>
-        </button>
-
-        <button
-          v-if="extraTags.length"
-          type="button"
-          :class="[
-            'tag-chip tag-chip--more',
-            { 'tag-chip--active': showMoreTags || extraSelectedCount > 0 },
-          ]"
-          :aria-expanded="showMoreTags"
-          data-testid="more-tags-btn"
-          @click="showMoreTags = !showMoreTags"
-        >
-          <span>{{ extraSelectedCount ? `其他(${extraSelectedCount})` : '其他' }}</span>
-          <AppIcon
-            name="chevron-down"
-            :size="15"
-            :class="['tag-chip__arrow', { 'tag-chip__arrow--open': showMoreTags }]"
+          <AppIcon v-if="selectedTags.includes(tag.label)" name="check" :size="15" />
+          <span
+            v-else-if="tag.color"
+            class="tag-chip__dot"
+            :style="{ background: tag.color }"
+            aria-hidden="true"
           />
+          <span>{{ tag.label }}</span>
         </button>
       </div>
-
-      <!-- 展开的「其他」全标签浮层,不撑爆 16:9 主屏高度 -->
-      <transition name="fade-pop">
-        <div v-if="showMoreTags && extraTags.length" class="more-tags-popover kiosk-scroll">
-          <div class="more-tags-popover__head">
-            <span>更多领域与技术标签</span>
-            <button type="button" class="more-tags-popover__close" @click="showMoreTags = false">
-              完成选择
-            </button>
-          </div>
-          <div class="more-tags-popover__grid">
-            <button
-              v-for="tag in extraTags"
-              :key="tag"
-              type="button"
-              :class="['tag-chip tag-chip--sm', { 'tag-chip--active': selectedTags.includes(tag) }]"
-              :aria-pressed="selectedTags.includes(tag)"
-              @click="emit('toggle-tag', tag)"
-            >
-              <AppIcon v-if="selectedTags.includes(tag)" name="check" :size="14" />
-              <span>{{ tag }}</span>
-            </button>
-          </div>
-        </div>
-      </transition>
     </div>
 
     <!-- 超大发光 CTA 按钮 -->
@@ -251,17 +224,22 @@ function triggerSubmit() {
         :class="[
           'cta-btn',
           {
-            'cta-btn--ready': canSubmit && !matching,
-            'cta-btn--loading': matching,
+            'cta-btn--ready': canSubmit && !isBusy,
+            'cta-btn--loading': isBusy,
           },
         ]"
-        :disabled="matching"
+        :disabled="isBusy"
+        :aria-busy="isBusy"
         data-testid="match-submit-btn"
         @click="triggerSubmit"
       >
         <span class="cta-btn__halo" aria-hidden="true" />
-        <AppIcon name="spark" :size="22" class="cta-btn__icon" />
-        <span>{{ matching ? '正在智能匹配...' : '一键匹配' }}</span>
+        <AppIcon
+          name="spark"
+          :size="22"
+          :class="['cta-btn__icon', { 'cta-btn__icon--busy': isBusy }]"
+        />
+        <span>{{ ctaLabel }}</span>
       </button>
     </div>
   </section>
@@ -474,14 +452,19 @@ function triggerSubmit() {
   white-space: nowrap;
 }
 
-.prompt-chip:hover {
+.prompt-chip:hover:not(:disabled) {
   border-color: var(--kiosk-cyan);
   background: rgba(34, 72, 148, 0.88);
   color: #ffffff;
 }
 
-.prompt-chip:active {
+.prompt-chip:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.prompt-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .prompt-chip__icon {
@@ -569,74 +552,12 @@ function triggerSubmit() {
   box-shadow: 0 0 18px rgba(34, 211, 238, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-.tag-chip--sm {
-  min-height: 40px;
-  padding: 0 15px;
-  font-size: 14px;
-}
-
-.tag-chip__arrow {
-  transition: transform 0.2s var(--ease-out);
-}
-
-.tag-chip__arrow--open {
-  transform: rotate(180deg);
-}
-
-/* 展开的「其他」全标签浮层 */
-.more-tags-popover {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: calc(100% + 10px);
-  max-height: 280px;
-  overflow-y: auto;
-  padding: 16px;
-  border-radius: 18px;
-  background: rgba(7, 19, 49, 0.96);
-  border: 1.5px solid rgba(56, 189, 248, 0.45);
-  box-shadow: 0 18px 46px rgba(2, 6, 23, 0.78);
-  backdrop-filter: blur(18px);
-  z-index: 20;
-}
-
-.more-tags-popover__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-  font-size: 14px;
-  font-weight: 700;
-  color: #dbeafe;
-}
-
-.more-tags-popover__close {
-  min-height: 36px;
-  padding: 0 14px;
-  border-radius: 999px;
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  background: rgba(14, 165, 233, 0.2);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.more-tags-popover__grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 9px;
-}
-
-.fade-pop-enter-active,
-.fade-pop-leave-active {
-  transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out);
-}
-
-.fade-pop-enter-from,
-.fade-pop-leave-to {
-  opacity: 0;
-  transform: translateY(8px);
+.tag-chip__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px currentColor;
 }
 
 /* 主 CTA 按钮 */
@@ -688,8 +609,12 @@ function triggerSubmit() {
 }
 
 .cta-btn--loading {
-  opacity: 0.92;
-  cursor: wait;
+  opacity: 0.78;
+  cursor: not-allowed;
+  filter: saturate(0.88);
+  box-shadow:
+    0 8px 22px rgba(37, 99, 235, 0.34),
+    0 0 18px rgba(34, 211, 238, 0.26);
 }
 
 .cta-btn__halo {
@@ -703,6 +628,15 @@ function triggerSubmit() {
 
 .cta-btn__icon {
   filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.65));
+}
+
+.cta-btn__icon--busy {
+  animation: ctaPulseSpin 1.3s ease-in-out infinite;
+}
+
+@keyframes ctaPulseSpin {
+  0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.9; }
+  50% { transform: scale(1.16) rotate(180deg); opacity: 1; }
 }
 
 @keyframes ctaSweep {

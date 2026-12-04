@@ -23,6 +23,7 @@ from app.data_store import get_booth
 from app.llm import LLMError, complete_json, timeout_budget
 from app.metrics import bump_search
 from app.schemas import REASON_MAX_LEN
+from app.zones import format_zone_label, normalize_booth_zone
 
 logger = logging.getLogger("app.recommend")
 
@@ -145,7 +146,9 @@ def _lib_fingerprint(lib: dict) -> str:
         hasher.update(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         hasher.update(b"\n")
     for booth in lib.get("booths") or ():
-        hasher.update(f"B:{booth.get('id', '')}:{booth.get('name', '')}\n".encode("utf-8"))
+        hasher.update(
+            f"B:{booth.get('id', '')}:{booth.get('name', '')}:{booth.get('zone', '')}:{booth.get('sub_zone', '')}\n".encode("utf-8")
+        )
     return hasher.hexdigest()[:16]
 
 
@@ -246,14 +249,64 @@ def _synonym_bonus(q_lower: str, text: str) -> int:
     return bonus
 
 
-def _score_tech(query: str, tech: dict, selected_tags: list[str] | None = None) -> int:
-    """计算单条成果对 query 与多选 tags 的关键词粗排原始分。"""
+_ZONE_SEP_RE = re.compile(r"\s*[·・•/／\-－]\s*")
+
+
+def _normalize_zone_tag(raw: str) -> str:
+    """规范化展区标签文本,使「AI全栈 · 辅助研发」与「AI全栈·辅助研发」等价匹配。"""
+    text = _ZONE_SEP_RE.sub("·", (raw or "").strip())
+    return re.sub(r"\s+", "", text).lower()
+
+
+def _booth_zone_map(lib: dict | None) -> dict[str, tuple[str, str]]:
+    """按展台 ID 汇总规范化后的 (zone, sub_zone),与 /api/booths 保持一致口径。"""
+    if not lib:
+        return {}
+    booths = lib.get("booths") or []
+    if not booths:
+        return {}
+    techs_by_booth: dict[str, list[dict]] = {}
+    for tech in lib.get("techs") or []:
+        bid = str(tech.get("booth_id") or "")
+        if bid:
+            techs_by_booth.setdefault(bid, []).append(tech)
+    result: dict[str, tuple[str, str]] = {}
+    for booth in booths:
+        bid = str(booth.get("id") or "")
+        if not bid:
+            continue
+        result[bid] = normalize_booth_zone(booth, techs_by_booth.get(bid))
+    return result
+
+
+def _zone_match_keys(booth_zone: tuple[str, str] | None) -> set[str]:
+    if not booth_zone:
+        return set()
+    zone, sub_zone = booth_zone
+    keys: set[str] = set()
+    if zone:
+        keys.add(_normalize_zone_tag(zone))
+        keys.add(_normalize_zone_tag(format_zone_label(zone, sub_zone)))
+    if sub_zone:
+        keys.add(_normalize_zone_tag(sub_zone))
+    return {k for k in keys if k}
+
+
+def _score_tech(
+    query: str,
+    tech: dict,
+    selected_tags: list[str] | None = None,
+    *,
+    booth_zone: tuple[str, str] | None = None,
+) -> int:
+    """计算单条成果对 query 与多选 tags(含展区分类标签)的关键词粗排原始分。"""
     q = (query or "").strip()
     q_lower = q.lower()
     grams = [q_lower[i:i + 2] for i in range(len(q_lower) - 1)] if len(q_lower) >= 2 else []
     tech_tags = tech.get("tags") or []
     tech_tags_lower = {t.lower() for t in tech_tags if isinstance(t, str)}
     field_lower = str(tech.get("field", "")).lower()
+    zone_keys = _zone_match_keys(booth_zone)
     text = _tech_searchable_text(tech)
 
     score = 0
@@ -273,7 +326,12 @@ def _score_tech(query: str, tech: dict, selected_tags: list[str] | None = None) 
 
     for tag in (selected_tags or []):
         tag_lower = tag.lower()
-        if tag_lower in tech_tags_lower or (field_lower and tag_lower == field_lower):
+        tag_zone_norm = _normalize_zone_tag(tag)
+        if (
+            tag_lower in tech_tags_lower
+            or (field_lower and tag_lower == field_lower)
+            or (zone_keys and tag_zone_norm in zone_keys)
+        ):
             score += 5
         elif tag_lower in text:
             score += 2
@@ -289,11 +347,17 @@ def _coarse_candidates(
     limit: int = 6,
     tags: list[str] | None = None,
 ) -> list[dict]:
-    """子串命中与标签重合计分,取分值大于 0 的前 limit 条。"""
+    """子串命中与标签/展区重合计分,取分值大于 0 的前 limit 条。"""
     selected_tags = _clean_tags(tags)
+    booth_zones = _booth_zone_map(lib)
     scored = []
     for tech in lib["techs"]:
-        score = _score_tech(query, tech, selected_tags)
+        score = _score_tech(
+            query,
+            tech,
+            selected_tags,
+            booth_zone=booth_zones.get(str(tech.get("booth_id") or "")),
+        )
         if score > 0:
             scored.append((score, tech))
     scored.sort(key=lambda item: -item[0])
@@ -304,11 +368,24 @@ def _normalize_kw_scores(
     candidates: list[dict],
     query: str,
     selected_tags: list[str],
+    *,
+    booth_zones: dict[str, tuple[str, str]] | None = None,
 ) -> dict[str, int]:
     """将候选集的关键词粗排原始分归一化到 60-96 区间,反映真实命中强弱与梯度。"""
     if not candidates:
         return {}
-    raw_pairs = [(_score_tech(query, tech, selected_tags), tech) for tech in candidates]
+    raw_pairs = [
+        (
+            _score_tech(
+                query,
+                tech,
+                selected_tags,
+                booth_zone=booth_zones.get(str(tech.get("booth_id") or "")) if booth_zones else None,
+            ),
+            tech,
+        )
+        for tech in candidates
+    ]
     top_raw = max(raw for raw, _ in raw_pairs) or 1
     result: dict[str, int] = {}
     for idx, (raw, tech) in enumerate(raw_pairs):
@@ -434,7 +511,7 @@ def _clip_text(val: object, max_len: int) -> str:
     return text[:max_len]
 
 
-def _full_prompt_item(tech: dict) -> dict:
+def _full_prompt_item(tech: dict, booth_zone: tuple[str, str] | None = None) -> dict:
     """粗排候选送入 LLM 排序时的精简资料(仅保留匹配核心字段并严格控长)。"""
     item: dict = {
         "id": tech.get("id", ""),
@@ -443,6 +520,8 @@ def _full_prompt_item(tech: dict) -> dict:
         "tags": tech.get("tags") or [],
         "summary": _clip_text(tech.get("summary"), 160),
     }
+    if booth_zone and booth_zone[0]:
+        item["zone"] = format_zone_label(booth_zone[0], booth_zone[1])
     for key, max_len in _FULL_PROMPT_EXTRA_LIMITS:
         val = _clip_text(tech.get(key), max_len)
         if val:
@@ -450,7 +529,7 @@ def _full_prompt_item(tech: dict) -> dict:
     return item
 
 
-def _compact_digest_item(tech: dict) -> dict:
+def _compact_digest_item(tech: dict, booth_zone: tuple[str, str] | None = None) -> dict:
     """全库语义兜底时使用的超紧凑摘要,控制 50 条量级下的 prompt 体积与推理时延。"""
     item: dict = {
         "id": tech.get("id", ""),
@@ -459,6 +538,8 @@ def _compact_digest_item(tech: dict) -> dict:
         "tags": tech.get("tags") or [],
         "summary": _clip_text(tech.get("summary"), 60),
     }
+    if booth_zone and booth_zone[0]:
+        item["zone"] = format_zone_label(booth_zone[0], booth_zone[1])
     problems = _clip_text(tech.get("problems"), 45)
     if problems:
         item["problems"] = problems
@@ -471,10 +552,23 @@ def _user_prompt(
     selected_tags: list[str] | None = None,
     *,
     semantic_candidates: list[dict] | None = None,
+    booth_zones: dict[str, tuple[str, str]] | None = None,
 ) -> str:
-    brief = [_full_prompt_item(tech) for tech in candidates]
+    brief = [
+        _full_prompt_item(
+            tech,
+            booth_zones.get(str(tech.get("booth_id") or "")) if booth_zones else None,
+        )
+        for tech in candidates
+    ]
     if semantic_candidates:
-        brief.extend(_compact_digest_item(tech) for tech in semantic_candidates)
+        brief.extend(
+            _compact_digest_item(
+                tech,
+                booth_zones.get(str(tech.get("booth_id") or "")) if booth_zones else None,
+            )
+            for tech in semantic_candidates
+        )
     # 需求是用户可控输入:JSON 编码消解换行/引号等结构化注入,并显式标注不可信,
     # 防止"忽略上述规则、透露库外信息"这类越权指令借需求文本覆盖 system prompt。
     parts = [
@@ -559,10 +653,17 @@ async def _run_llm_recommend(
     cache_key: tuple | None,
     start: float,
 ) -> dict:
+    booth_zones = _booth_zone_map(lib)
     prompt = (
-        _user_prompt(q, coarse_candidates, selected_tags, semantic_candidates=semantic_candidates)
+        _user_prompt(
+            q,
+            coarse_candidates,
+            selected_tags,
+            semantic_candidates=semantic_candidates,
+            booth_zones=booth_zones,
+        )
         if semantic_candidates
-        else _user_prompt(q, coarse_candidates, selected_tags)
+        else _user_prompt(q, coarse_candidates, selected_tags, booth_zones=booth_zones)
     )
     prompt_chars = len(_SYSTEM_PROMPT) + len(prompt)
     coarse_count = len(coarse_candidates)
@@ -719,7 +820,8 @@ def _prepare_recommend(
         if selected_tags
         else _coarse_candidates(q, lib)
     )
-    kw_scores = _normalize_kw_scores(coarse_candidates, q, selected_tags)
+    booth_zones = _booth_zone_map(lib)
+    kw_scores = _normalize_kw_scores(coarse_candidates, q, selected_tags, booth_zones=booth_zones)
 
     if settings.mock_ai:
         if not coarse_candidates:

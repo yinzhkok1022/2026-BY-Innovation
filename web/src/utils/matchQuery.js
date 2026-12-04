@@ -124,7 +124,7 @@ const MATCH_MODE_META = {
     label: 'AI 深度匹配中',
     icon: 'spark',
     tone: 'refining',
-    desc: '已先行展示初步匹配结果，大模型正在深度分析推荐理由…',
+    desc: '大模型正在深度语义分析与精排，完成后将自动刷新排序与推荐理由…',
   },
   llm: {
     label: 'AI 大模型精选',

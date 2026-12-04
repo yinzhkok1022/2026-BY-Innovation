@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   AI_SUBZONE_COLORS,
   CANONICAL_ZONE_COLORS,
+  ZONE_DEMAND_TAGS,
   ZONE_PALETTE,
   formatZoneLabel,
   zonesFrom,
@@ -43,5 +44,19 @@ describe('zonePalette(两处地图共用的分区配色)', () => {
   it('formatZoneLabel 正确拼接 AI全栈 子分类', () => {
     expect(formatZoneLabel('AI全栈', '辅助研发')).toBe('AI全栈 · 辅助研发')
     expect(formatZoneLabel('安全', '')).toBe('安全')
+  })
+
+  it('ZONE_DEMAND_TAGS 按规范顺序导出 6 个展区分类并绑定语义色', () => {
+    expect(ZONE_DEMAND_TAGS.map((t) => t.label)).toEqual([
+      'AI全栈 · 辅助研发',
+      'AI全栈 · 基础设施',
+      'AI全栈 · 应用',
+      '安全',
+      '生态',
+      '综合',
+    ])
+    expect(ZONE_DEMAND_TAGS[0].color).toBe(AI_SUBZONE_COLORS.辅助研发)
+    expect(ZONE_DEMAND_TAGS[3].color).toBe(CANONICAL_ZONE_COLORS.安全)
+    expect(ZONE_DEMAND_TAGS[4].color).toBe(CANONICAL_ZONE_COLORS.生态)
   })
 })
