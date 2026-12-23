@@ -63,23 +63,17 @@ def upload(client, content, filename="导入.xlsx", headers=None):
     )
 
 
-async def test_template_has_verbatim_headers_and_example(client, admin_headers):
+async def test_template_has_verbatim_headers_only(client, admin_headers):
     r = await client.get("/api/admin/template", headers=admin_headers)
     assert r.status_code == 200
     wb = openpyxl.load_workbook(io.BytesIO(r.content))
     assert wb.sheetnames == [TEMPLATE_SHEET_TITLE]
-    headers = [c.value for c in wb[TEMPLATE_SHEET_TITLE][1]]
+    ws = wb[TEMPLATE_SHEET_TITLE]
+    headers = [c.value for c in ws[1]]
     assert headers == HEADERS["tech"]
     for removed in ("技术编号", "分部推荐排序", "对哪些技术方向有诉求"):
         assert removed not in headers
-    tech_example = [c.value for c in wb[TEMPLATE_SHEET_TITLE][2]]
-    assert tech_example[0] == "智能制造部"
-    assert tech_example[1] == "张老师"
-    assert tech_example[2] == "自适应协作机器人系统"
-    assert tech_example[-4] == "张老师、李工"
-    assert tech_example[-3] == "A12"
-    assert tech_example[-2] == "AI全栈"
-    assert tech_example[-1] == "应用"
+    assert ws.max_row == 1
 
 
 async def test_parse_and_commit_ignore_dropped_columns(client, isolated_lib, admin_headers):

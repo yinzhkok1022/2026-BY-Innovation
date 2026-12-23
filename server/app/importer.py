@@ -106,25 +106,6 @@ OPTIONAL_TEXT_FIELDS = {
     ),
 }
 
-EXAMPLE_ROWS = {
-    "tech": [
-        "智能制造部",
-        "张老师",
-        "自适应协作机器人系统",
-        "人工智能",
-        "支持人机共融作业的自适应协作机器人,可自动调整轨迹与力度完成柔性装配。",
-        "传统工业机器人部署周期长、需要围栏隔离,无法与人共线作业,柔性产线换型成本高。",
-        "已在某电子装配车间试点,装配节拍提升 20%,换型时间缩短 80%,可推广至电子装配与精密器件产线。",
-        "拖拽示教降低编程门槛,力控算法保证人机安全,换型时间由数小时缩短到分钟级。",
-        "跨部门联合试点、技术赋能与方案复用",
-        "李工",
-        "张老师、李工",
-        "A12",
-        "AI全栈",
-        "应用",
-    ],
-}
-
 MAX_FIELD_CHARS = 3000
 
 
@@ -159,7 +140,6 @@ def generate_template() -> bytes:
     ws = wb.active
     ws.title = TEMPLATE_SHEET_TITLE
     ws.append(HEADERS["tech"])
-    ws.append(EXAMPLE_ROWS["tech"])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

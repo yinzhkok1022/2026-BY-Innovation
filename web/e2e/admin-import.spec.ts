@@ -90,7 +90,7 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await expect(page.locator('.el-message')).toContainText('不是有效的 Office 文件')
   })
 
-  test('错误行给出明细且禁止提交', async ({ page }) => {
+  test('含错误行时给出明细并允许丢弃错误行仅导入有效行', async ({ page }) => {
     await page.goto(IMPORT_PAGE)
     await uploadExcel(page, resolve(__dirname, 'fixtures/invalid-import.xlsx'), 'invalid-import.xlsx')
     await expect(page.getByText(/错误/).first()).toBeVisible()
@@ -99,7 +99,22 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await expect(tableRows.nth(0)).toContainText('必填字段缺失: 技术简介')
     await expect(tableRows.nth(0)).toContainText('展台编号「X00」不在当前展台库中')
     await expect(tableRows.nth(1)).toContainText('已存在于成果库,导入后将更新台账字段')
-    await expect(page.getByRole('button', { name: '确认导入' })).toBeDisabled()
+    await expect(page.getByText('存在 1 条错误行，提交时将自动丢弃')).toBeVisible()
+
+    const confirmBtn = page.getByRole('button', { name: '确认导入 1 条有效行' })
+    await expect(confirmBtn).toBeEnabled()
+    await confirmBtn.click()
+    await expect(page.locator('.import-page__result')).toContainText('更新已有技术成果 1 项')
+    await expect(page.locator('.import-page__result')).toContainText('已自动丢弃错误行 1 条')
+
+    // 确认错误行(展台 X00 / 虚拟制片工作流)未被写入知识库,仅有效行(T001)更新成功
+    const stats = await page.evaluate(async () => {
+      const resp = await fetch('/api/admin/stats')
+      return resp.json()
+    })
+    expect(stats).toMatchObject({ tech_count: 20, booth_count: 10 })
+    await page.goto('/tech/T001')
+    await expect(page.getByText('重复导入演示。')).toBeVisible()
   })
 
   test('有效导入三步闭环:校验警告 → 提交 → 前台可搜与详情展示新字段', async ({ page }) => {

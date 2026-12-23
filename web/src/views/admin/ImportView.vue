@@ -11,23 +11,24 @@ const commitResult = ref(null)
 const uploading = ref(false)
 const committing = ref(false)
 
-const hasError = computed(() => rows.value.some((row) => row.status === 'error'))
+const validRows = computed(() => rows.value.filter((row) => row.status !== 'error'))
+const errorCount = computed(() => rows.value.filter((row) => row.status === 'error').length)
 const newDepartments = computed(() => {
-  const names = rows.value
+  const names = validRows.value
     .filter((row) => row.status === 'warning' && row.errors?.some((e) => e.includes('不在部门字典中')))
     .map((row) => row.data?.department)
     .filter(Boolean)
   return [...new Set(names)]
 })
 const newBooths = computed(() => {
-  const ids = rows.value
+  const ids = validRows.value
     .filter((row) => row.status === 'warning' && row.errors?.some((e) => e.includes('不在当前展台库中')))
     .map((row) => row.data?.booth_id)
     .filter(Boolean)
   return [...new Set(ids)]
 })
 const updatedTechIds = computed(() => {
-  const ids = rows.value
+  const ids = validRows.value
     .filter((row) => row.action === 'update' || row.errors?.some((e) => e.includes('将更新台账字段')))
     .map((row) => row.data?.id)
     .filter(Boolean)
@@ -61,11 +62,17 @@ async function doUpload({ file }) {
 }
 
 async function onCommit() {
+  if (!validRows.value.length) return
   committing.value = true
   try {
-    const okRows = rows.value.filter((row) => row.status !== 'error')
-    commitResult.value = await commitImport(okRows)
-    ElMessage.success('知识库已更新,前台即可搜索到新成果')
+    const discarded = errorCount.value
+    const result = await commitImport(validRows.value)
+    commitResult.value = { ...result, discarded }
+    ElMessage.success(
+      discarded > 0
+        ? `知识库已更新（已自动丢弃 ${discarded} 条错误行）`
+        : '知识库已更新,前台即可搜索到新成果',
+    )
   } catch (err) {
     ElMessage.error(err.message || '导入失败')
   } finally {
@@ -205,10 +212,20 @@ function rowClass({ row }) {
       </el-table>
 
       <div class="import-page__actions">
-        <el-button type="primary" :disabled="hasError || committing" :loading="committing" @click="onCommit">
-          确认导入
+        <el-button
+          type="primary"
+          :disabled="!validRows.length || committing"
+          :loading="committing"
+          @click="onCommit"
+        >
+          {{ errorCount > 0 && validRows.length > 0 ? `确认导入 ${validRows.length} 条有效行` : '确认导入' }}
         </el-button>
-        <span v-if="hasError" class="import-page__hint">存在错误行,请修正后重新上传;错误行不会被导入。</span>
+        <span v-if="errorCount > 0 && validRows.length > 0" class="import-page__hint import-page__hint--warn">
+          存在 {{ errorCount }} 条错误行，提交时将自动丢弃，仅导入其余 {{ validRows.length }} 条有效记录。
+        </span>
+        <span v-else-if="errorCount > 0 && !validRows.length" class="import-page__hint">
+          全部 {{ errorCount }} 行均存在错误，无可导入的有效数据，请修正后重新上传。
+        </span>
       </div>
     </el-card>
 
@@ -232,6 +249,7 @@ function rowClass({ row }) {
             <p v-if="commitResult.added.departments.length">
               新增部门:{{ commitResult.added.departments.join('、') }}
             </p>
+            <p v-if="commitResult.discarded">已自动丢弃错误行 {{ commitResult.discarded }} 条</p>
             <p v-if="commitResult.skipped">跳过重复行 {{ commitResult.skipped }} 条</p>
           </div>
         </template>
@@ -336,6 +354,10 @@ function rowClass({ row }) {
 .import-page__hint {
   font-size: 13px;
   color: #c0392b;
+}
+
+.import-page__hint--warn {
+  color: #b45309;
 }
 
 .import-page__result {
