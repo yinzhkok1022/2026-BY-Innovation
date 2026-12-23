@@ -98,7 +98,7 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await expect(tableRows).toHaveCount(2)
     await expect(tableRows.nth(0)).toContainText('必填字段缺失: 技术简介')
     await expect(tableRows.nth(0)).toContainText('展台编号「X00」不在当前展台库中')
-    await expect(tableRows.nth(1)).toContainText('编号「T001」已存在于成果库,导入后将更新台账字段')
+    await expect(tableRows.nth(1)).toContainText('已存在于成果库,导入后将更新台账字段')
     await expect(page.getByRole('button', { name: '确认导入' })).toBeDisabled()
   })
 
@@ -139,7 +139,6 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
     await expect(page.getByText('抗量子计算攻击,理论安全性有物理保证。')).toBeVisible()
     await expect(page.getByText('已在实验室完成 50 公里光纤链路演示,可推广至政务与金融专线。')).toBeVisible()
     await expect(page.getByText('跨部门联合试点与原型共建')).toBeVisible()
-    await expect(page.getByText('高速光子探测、轻量级密钥管理')).toBeVisible()
     await expect(page.locator('.booth-box__name')).toContainText('智能制造展台')
     await expect(page.getByText('赵助理')).toHaveCount(0)
   })
@@ -168,7 +167,8 @@ test.describe('成果导入(写隔离数据目录,自动备份还原)', () => {
 
     // 3. 验证前台详情页:Excel 台账字段已更新,且此前 PPT 细节与 2 张图示完整保留,同时旧展台残留现场专家已清理
     await page.goto('/tech/T001')
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('自适应协作机器人系统Pro')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('自适应协作机器人系统')
+    await expect(page.getByText('Excel 更新后的最新台账简介。')).toBeVisible()
     await expect(page.locator('.tech-detail__contributor')).toContainText('陈总工')
     await expect(page.locator('.booth-box__no')).toContainText('B03')
     await expect(page.locator('.expert-list')).toContainText('周现场')

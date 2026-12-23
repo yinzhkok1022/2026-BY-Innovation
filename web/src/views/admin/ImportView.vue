@@ -95,7 +95,7 @@ function rowClass({ row }) {
       <div class="import-page__template-row">
         <el-button type="primary" @click="onDownloadTemplate">下载模板</el-button>
         <p class="import-page__template-tip">
-          必填列:技术编号、部门、标题、技术领域、技术简介、现场专家(多位可用顿号分隔)、展台编号;建议填写「展区」(AI全栈/安全/生态/综合)与「展区分类」(仅AI全栈:辅助研发/基础设施/应用);「分部推荐排序」「技术展联系人」两列导入时自动忽略不保存。
+          必填列:部门、标题、技术领域、技术简介、现场专家(多位可用顿号分隔)、展台编号(技术编号由系统自动分配,同名标题将更新已有成果);建议填写「展区」(AI全栈/安全/生态/综合)与「展区分类」(仅AI全栈:辅助研发/基础设施/应用);「技术展联系人」列导入时自动忽略不保存。
         </p>
       </div>
     </el-card>
@@ -173,7 +173,7 @@ function rowClass({ row }) {
         </el-table-column>
         <el-table-column label="编号 / 标题" min-width="200">
           <template #default="{ row }">
-            {{ row.data?.id }} {{ row.data?.name ? '· ' + row.data.name : '' }}
+            {{ row.data?.id ? row.data.id + ' · ' : '' }}{{ row.data?.name || '—' }}
           </template>
         </el-table-column>
         <el-table-column label="部门" width="120">

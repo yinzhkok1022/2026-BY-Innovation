@@ -16,6 +16,7 @@ from app.importer import (
     clean_commit_data,
     commit_rows,
     generate_template,
+    next_tech_id,
     parse_workbook,
     validate_rows,
 )
@@ -292,18 +293,40 @@ def import_commit(body: CommitRequest):
     """
     lib = load_library()
     tech_by_id = {t["id"]: t for t in lib["techs"]}
+    tech_by_name: dict[str, dict] = {}
+    for tech in lib["techs"]:
+        tname = (tech.get("name") or "").strip()
+        if tname and tname not in tech_by_name:
+            tech_by_name[tname] = tech
+    allocated_ids: set[str] = set(tech_by_id)
     seen_ids: set[str] = set()
+    seen_names: set[str] = set()
     rejected: list[str] = []
     cleaned_rows = []
     for row in body.rows:
         data = clean_commit_data(row.sheet, row.data)
-        record_id = (data.get("id") or "").strip()
+        raw_id = (data.get("id") or "").strip()
+        tech_name = (data.get("name") or "").strip()
         errors = check_commit_row(lib, row.sheet, data, mode=row.mode)
+        record_id = raw_id
+        if not errors and row.mode == "upsert" and not record_id:
+            if tech_name in seen_names:
+                errors.append(f"标题「{tech_name}」与本批次数据重复")
+            elif tech_name in tech_by_name:
+                record_id = tech_by_name[tech_name]["id"]
+                data["id"] = record_id
+            else:
+                record_id = next_tech_id(allocated_ids)
+                allocated_ids.add(record_id)
+                data["id"] = record_id
         if record_id:
             if record_id in seen_ids:
                 errors.append(f"编号「{record_id}」与本批次数据重复")
             else:
                 seen_ids.add(record_id)
+                allocated_ids.add(record_id)
+        if not errors and row.mode == "upsert" and not raw_id and tech_name:
+            seen_names.add(tech_name)
         media_payload = [m.model_dump() for m in row.media] if row.media is not None else None
         if media_payload is not None and not errors:
             existing = tech_by_id.get(record_id)

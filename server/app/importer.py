@@ -1,7 +1,8 @@
 """Excel 单表导入:技术成果模板生成、逐行校验、合并写回。
 
 导入工作簿仅需包含技术成果单表(按表头自动识别工作表,不强制工作表名);
-其中「分部推荐排序」「技术展联系人」两列仅作表格兼容列,解析与提交阶段均忽略不保存;
+模板不含「技术编号」(系统自动分配,同名标题自动匹配更新已有成果);
+其中「技术展联系人」(及旧表兼容列「分部推荐排序」「对哪些技术方向有诉求」)解析与提交阶段均忽略不保存;
 校验基于"合并库"(库内已有 + 本次已解析行),错误行返回 data 便于前端定位。
 """
 
@@ -22,7 +23,6 @@ TEMPLATE_SHEET_TITLE = "技术成果"
 
 HEADERS = {
     "tech": [
-        "技术编号",
         "部门",
         "技术第一贡献人",
         "标题",
@@ -30,9 +30,7 @@ HEADERS = {
         "技术简介",
         "可解决的业务问题",
         "复制/推广情况",
-        "分部推荐排序",
         "推荐理由",
-        "对哪些技术方向有诉求",
         "合作方式",
         "技术展联系人",
         "现场专家",
@@ -42,8 +40,8 @@ HEADERS = {
     ],
 }
 
-# 表格中包含但不保存、后续不再使用的字段
-IGNORED_HEADERS = frozenset({"分部推荐排序", "技术展联系人"})
+# 表格中包含或旧表兼容但不保存、后续不再使用的字段
+IGNORED_HEADERS = frozenset({"分部推荐排序", "对哪些技术方向有诉求", "技术展联系人"})
 
 FIELD_MAP = {
     "tech": {
@@ -56,7 +54,6 @@ FIELD_MAP = {
         "可解决的业务问题": "problems",
         "复制/推广情况": "promotion",
         "推荐理由": "recommend_reason",
-        "对哪些技术方向有诉求": "tech_demands",
         "合作方式": "cooperation_mode",
         "现场专家": "onsite_experts",
         "展台编号": "booth_id",
@@ -85,6 +82,10 @@ REQUIRED = {
     "tech": ["id", "name", "department", "field", "summary", "booth_id", "onsite_experts"],
 }
 
+UPSERT_REQUIRED = {
+    "tech": ["name", "department", "field", "summary", "booth_id", "onsite_experts"],
+}
+
 CN_BY_FIELD = {
     sheet: {sn: cn for cn, sn in mapping.items()} for sheet, mapping in FIELD_MAP.items()
 }
@@ -100,7 +101,6 @@ OPTIONAL_TEXT_FIELDS = {
         "problems",
         "promotion",
         "recommend_reason",
-        "tech_demands",
         "cooperation_mode",
         *LEGACY_TECH_FIELDS,
     ),
@@ -108,7 +108,6 @@ OPTIONAL_TEXT_FIELDS = {
 
 EXAMPLE_ROWS = {
     "tech": [
-        "T001",
         "智能制造部",
         "张老师",
         "自适应协作机器人系统",
@@ -116,9 +115,7 @@ EXAMPLE_ROWS = {
         "支持人机共融作业的自适应协作机器人,可自动调整轨迹与力度完成柔性装配。",
         "传统工业机器人部署周期长、需要围栏隔离,无法与人共线作业,柔性产线换型成本高。",
         "已在某电子装配车间试点,装配节拍提升 20%,换型时间缩短 80%,可推广至电子装配与精密器件产线。",
-        "1",
         "拖拽示教降低编程门槛,力控算法保证人机安全,换型时间由数小时缩短到分钟级。",
-        "机器视觉定位、工业大模型任务规划",
         "跨部门联合试点、技术赋能与方案复用",
         "李工",
         "张老师、李工",
@@ -191,7 +188,7 @@ def _pick_tech_sheet(wb):
 def parse_workbook(content: bytes) -> dict:
     """按表头识别解析单表工作簿,输出 {"tech": [snake_case 字段 dict]}。
 
-    IGNORED_HEADERS(分部推荐排序、技术展联系人)及未定义列自动跳过,不进入结果。
+    IGNORED_HEADERS(分部推荐排序、对哪些技术方向有诉求、技术展联系人)及未定义列自动跳过,不进入结果。
     """
     wb = load_workbook(io.BytesIO(content), data_only=True)
     headers, data_rows = _pick_tech_sheet(wb)
@@ -218,11 +215,16 @@ def parse_workbook(content: bytes) -> dict:
 
 def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
     """校验待导入行，支持三种模式:
-    - upsert(默认,Excel): 库内已有编号提示更新台账(warning), 批内重复报错(error);
-    - create(PPT 新建): 库内已有或批内重复均报错(error);
+    - upsert(默认,Excel): 模板不含技术编号,无编号时按标题匹配库内已有成果(warning 更新台账)或自动分配编号(Txxx),批内重复报错(error);
+    - create(PPT 新建): 强检技术编号,库内已有或批内重复均报错(error);
     - enrich(PPT 补充已有): 仅强检 id 存在于库内, 并校验传入文本长度。
     """
     existing_tech_by_id = {t["id"]: t for t in lib["techs"]}
+    existing_tech_by_name: dict[str, dict] = {}
+    for tech in lib["techs"]:
+        tname = (tech.get("name") or "").strip()
+        if tname and tname not in existing_tech_by_name:
+            existing_tech_by_name[tname] = tech
     existing_booths_by_id = {b["id"]: b for b in lib["booths"]}
     existing_booth_ids = set(existing_booths_by_id)
     existing_techs_by_booth: dict[str, list[dict]] = {}
@@ -231,7 +233,9 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
         if bid:
             existing_techs_by_booth.setdefault(bid, []).append(tech)
     departments = set(lib["departments"])
+    allocated_ids: set[str] = set(existing_tech_by_id)
     batch_seen_ids: set[str] = set()
+    batch_seen_names: set[str] = set()
     # batch_booth_zones[booth_id] = ((zone, sub_zone), is_explicit)
     # 区分显式填写与隐式兜底推断：显式填写可覆盖同批次此前的隐式猜测，且仅非 error 行才登记
     batch_booth_zones: dict[str, tuple[tuple[str, str], bool]] = {}
@@ -240,11 +244,14 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
     summary = {"ok": 0, "error": 0, "warning": 0}
     row_id = 0
 
-    for data in parsed.get("tech", []):
+    for raw_data in parsed.get("tech", []):
         row_id += 1
+        data = dict(raw_data)
         errors = []
         warnings = []
         record_id = (data.get("id") or "").strip()
+        tech_name = (data.get("name") or "").strip()
+        resolved_id = record_id
         pending_booth_zone: tuple[str, tuple[str, str], bool] | None = None
 
         if mode == "enrich":
@@ -258,9 +265,10 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
             if target and (target.get("media") or []):
                 warnings.append("该成果已有关联图示,提交后将按本次勾选结果更新图示")
         else:
+            required_fields = UPSERT_REQUIRED["tech"] if mode == "upsert" else REQUIRED["tech"]
             missing = [
                 CN_BY_FIELD["tech"][field]
-                for field in REQUIRED["tech"]
+                for field in required_fields
                 if _is_missing_required(field, data)
             ]
             if missing:
@@ -275,17 +283,37 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
             errors.extend(z_errors)
             warnings.extend(z_warnings)
 
-            if record_id and record_id in batch_seen_ids:
-                errors.append(f"编号「{record_id}」与本批次数据重复")
-            elif record_id and record_id in existing_tech_by_id:
-                if mode == "create":
-                    errors.append(f"编号「{record_id}」已存在于成果库,如需补充请切换为「补充已有成果」")
+            if mode == "upsert" and not record_id:
+                if tech_name:
+                    if tech_name in batch_seen_names:
+                        errors.append(f"标题「{tech_name}」与本批次数据重复")
+                        action = "create"
+                    elif tech_name in existing_tech_by_name:
+                        matched = existing_tech_by_name[tech_name]
+                        resolved_id = matched["id"]
+                        if resolved_id in batch_seen_ids:
+                            errors.append(f"成果「{tech_name}」（编号 {resolved_id}）与本批次数据重复")
+                        else:
+                            warnings.append(
+                                f"成果「{tech_name}」（编号 {resolved_id}）已存在于成果库,"
+                                "导入后将更新台账字段并保留已关联的 PPT 资料与图片"
+                            )
+                        action = "update"
+                    else:
+                        action = "create"
                 else:
-                    warnings.append(
-                        f"编号「{record_id}」已存在于成果库,导入后将更新台账字段并保留已关联的 PPT 资料与图片"
-                    )
-
-            action = "update" if (mode == "upsert" and record_id in existing_tech_by_id) else "create"
+                    action = "create"
+            else:
+                if record_id and record_id in batch_seen_ids:
+                    errors.append(f"编号「{record_id}」与本批次数据重复")
+                elif record_id and record_id in existing_tech_by_id:
+                    if mode == "create":
+                        errors.append(f"编号「{record_id}」已存在于成果库,如需补充请切换为「补充已有成果」")
+                    else:
+                        warnings.append(
+                            f"编号「{record_id}」已存在于成果库,导入后将更新台账字段并保留已关联的 PPT 资料与图片"
+                        )
+                action = "update" if (mode == "upsert" and record_id in existing_tech_by_id) else "create"
 
             booth_ref = (data.get("booth_id") or "").strip()
             if booth_ref and booth_ref not in existing_booth_ids:
@@ -349,10 +377,16 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
                 warnings.append(f"部门「{department}」不在部门字典中,导入后将新增该部门")
 
         status = "error" if errors else ("warning" if warnings else "ok")
-        # 只有能入库的行才占用编号与展台展区,error 行不污染后续合法行
+        # 只有能入库的行才占用编号、标题与展台展区,error 行不污染后续合法行
         if status != "error" and mode != "enrich":
-            if record_id:
-                batch_seen_ids.add(record_id)
+            if mode == "upsert" and not resolved_id:
+                resolved_id = next_tech_id(allocated_ids)
+            if resolved_id:
+                data["id"] = resolved_id
+                batch_seen_ids.add(resolved_id)
+                allocated_ids.add(resolved_id)
+            if mode == "upsert" and not record_id and tech_name:
+                batch_seen_names.add(tech_name)
             if pending_booth_zone is not None:
                 b_ref, pair, is_explicit = pending_booth_zone
                 existing_entry = batch_booth_zones.get(b_ref)
@@ -377,7 +411,7 @@ def validate_rows(lib: dict, parsed: dict, mode: str = "upsert") -> dict:
 def clean_commit_data(sheet: str, data: dict) -> dict:
     """提交入口的字段白名单:只保留允许落库的字段,非字符串强转字符串。
 
-    客户端回传的 data 一律不可信:ignored 字段(分部推荐排序/技术展联系人)与
+    客户端回传的 data 一律不可信:ignored 字段(分部推荐排序/对哪些技术方向有诉求/技术展联系人)与
     tags/status/evil 等模板外键在这里被剥离,tags/status 由 _normalize_row 补默认值。
     """
     cleaned = {}
@@ -398,7 +432,8 @@ def check_commit_row(lib: dict, sheet: str, data: dict, mode: str = "upsert") ->
         elif record_id not in {t["id"] for t in lib["techs"]}:
             errors.append(f"未找到目标技术编号「{record_id}」")
     else:
-        for field in REQUIRED[sheet]:
+        required_fields = UPSERT_REQUIRED[sheet] if mode == "upsert" else REQUIRED[sheet]
+        for field in required_fields:
             if _is_missing_required(field, data):
                 errors.append("必填字段缺失: " + CN_BY_FIELD[sheet][field])
         z_errors, _, _ = validate_zone_fields(
@@ -474,6 +509,18 @@ def _build_placeholder_booth(
         ),
         **rect,
     }
+
+
+def next_tech_id(existing_ids: set[str]) -> str:
+    max_num = 0
+    for tid in existing_ids:
+        m = re.fullmatch(r"T(\d+)", tid or "")
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    num = max_num + 1
+    while f"T{num:03d}" in existing_ids:
+        num += 1
+    return f"T{num:03d}"
 
 
 def _next_expert_id(existing_ids: set[str]) -> str:
@@ -645,6 +692,12 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
     from app.media_store import cleanup_staging_ids, commit_tech_media
 
     tech_by_id = {t["id"]: t for t in lib["techs"]}
+    tech_by_name: dict[str, dict] = {}
+    for tech in lib["techs"]:
+        tname = (tech.get("name") or "").strip()
+        if tname and tname not in tech_by_name:
+            tech_by_name[tname] = tech
+    allocated_ids: set[str] = set(tech_by_id)
     booth_by_id = {b["id"]: b for b in lib["booths"]}
     batch_booth_zones: dict[str, tuple[tuple[str, str], bool]] = {}
     existing_expert_ids = {e["id"] for e in lib["experts"]}
@@ -665,9 +718,19 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
         raw_media = row.get("media")
         data = clean_commit_data(sheet, row["data"])
         record_id = (data.get("id") or "").strip()
+        tech_name = (data.get("name") or "").strip()
+        if not record_id and mode == "upsert" and tech_name:
+            matched = tech_by_name.get(tech_name)
+            if matched is not None:
+                record_id = matched["id"]
+            else:
+                record_id = next_tech_id(allocated_ids)
+                allocated_ids.add(record_id)
+            data["id"] = record_id
         if not record_id:
             skipped += 1
             continue
+        allocated_ids.add(record_id)
 
         existing = tech_by_id.get(record_id)
 
@@ -757,6 +820,8 @@ def commit_rows(lib: dict, rows: list[dict]) -> dict:
         )
         lib["techs"].append(data)
         tech_by_id[record_id] = data
+        if tech_name and tech_name not in tech_by_name:
+            tech_by_name[tech_name] = data
         added["techs"] += 1
         _sync_side_entities(
             lib,

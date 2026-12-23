@@ -35,7 +35,6 @@ def build_workbook(tech_rows=(), sheet_title=TEMPLATE_SHEET_TITLE, headers=None)
 
 def make_tech_row(**overrides):
     values = {
-        "技术编号": "T021",
         "部门": "智能制造部",
         "技术第一贡献人": "王工",
         "标题": "测试新成果",
@@ -43,9 +42,7 @@ def make_tech_row(**overrides):
         "技术简介": "测试用简介",
         "可解决的业务问题": "测试业务问题",
         "复制/推广情况": "已在2个车间试点推广",
-        "分部推荐排序": "1",
         "推荐理由": "效果显著且易于复用",
-        "对哪些技术方向有诉求": "视觉算法、边缘推理",
         "合作方式": "跨部门联合试点",
         "技术展联系人": "赵助理",
         "现场专家": "林现场",
@@ -73,11 +70,12 @@ async def test_template_has_verbatim_headers_and_example(client, admin_headers):
     assert wb.sheetnames == [TEMPLATE_SHEET_TITLE]
     headers = [c.value for c in wb[TEMPLATE_SHEET_TITLE][1]]
     assert headers == HEADERS["tech"]
+    for removed in ("技术编号", "分部推荐排序", "对哪些技术方向有诉求"):
+        assert removed not in headers
     tech_example = [c.value for c in wb[TEMPLATE_SHEET_TITLE][2]]
-    assert tech_example[0] == "T001"
-    assert tech_example[1] == "智能制造部"
-    assert tech_example[2] == "张老师"
-    assert tech_example[3] == "自适应协作机器人系统"
+    assert tech_example[0] == "智能制造部"
+    assert tech_example[1] == "张老师"
+    assert tech_example[2] == "自适应协作机器人系统"
     assert tech_example[-4] == "张老师、李工"
     assert tech_example[-3] == "A12"
     assert tech_example[-2] == "AI全栈"
@@ -85,23 +83,29 @@ async def test_template_has_verbatim_headers_and_example(client, admin_headers):
 
 
 async def test_parse_and_commit_ignore_dropped_columns(client, isolated_lib, admin_headers):
-    """「分部推荐排序」「技术展联系人」在解析与落库阶段均必须丢弃,其余新字段完整保存。"""
-    content = build_workbook(tech_rows=[
-        make_tech_row(分部推荐排序="第1名", 技术展联系人="不保存的联系人"),
-    ])
+    """「分部推荐排序」「对哪些技术方向有诉求」「技术展联系人」在解析与落库阶段均必须丢弃,其余字段完整保存并自动分配编号。"""
+    legacy_headers = HEADERS["tech"] + ["分部推荐排序", "对哪些技术方向有诉求"]
+    content = build_workbook(
+        headers=legacy_headers,
+        tech_rows=[
+            make_tech_row(技术展联系人="不保存的联系人") + ["第1名", "不保存的技术诉求"],
+        ],
+    )
     validate_resp = await upload(client, content, headers=admin_headers)
     assert validate_resp.status_code == 200
     row = validate_resp.json()["rows"][0]
     assert row["status"] == "ok"
     data = row["data"]
+    assert data["id"] == "T021"
     assert data["contributor"] == "王工"
     assert data["promotion"] == "已在2个车间试点推广"
     assert data["recommend_reason"] == "效果显著且易于复用"
-    assert data["tech_demands"] == "视觉算法、边缘推理"
     assert data["cooperation_mode"] == "跨部门联合试点"
+    assert "tech_demands" not in data
     for dropped in IGNORED_HEADERS:
         assert dropped not in data
     assert "不保存的联系人" not in str(data)
+    assert "不保存的技术诉求" not in str(data)
     assert "第1名" not in str(data)
 
     commit_resp = await client.post(
@@ -115,14 +119,15 @@ async def test_parse_and_commit_ignore_dropped_columns(client, isolated_lib, adm
     assert saved["contributor"] == "王工"
     assert saved["promotion"] == "已在2个车间试点推广"
     assert saved["recommend_reason"] == "效果显著且易于复用"
-    assert saved["tech_demands"] == "视觉算法、边缘推理"
     assert saved["cooperation_mode"] == "跨部门联合试点"
+    assert "tech_demands" not in saved
     assert "不保存的联系人" not in str(saved)
+    assert "不保存的技术诉求" not in str(saved)
     assert "第1名" not in str(saved)
 
 
 async def test_parse_recognizes_arbitrary_sheet_name(client, admin_headers):
-    """单表导入按表头自动识别工作表,不强依赖固定工作表名。"""
+    """单表导入按表头自动识别工作表,不强依赖固定工作表名,且自动分配技术编号。"""
     content = build_workbook(tech_rows=[make_tech_row()], sheet_title="2026技术征集表")
     r = await upload(client, content, headers=admin_headers)
     assert r.status_code == 200
@@ -133,10 +138,10 @@ async def test_parse_recognizes_arbitrary_sheet_name(client, admin_headers):
 
 async def test_validate_catches_errors(client, admin_headers):
     content = build_workbook(tech_rows=[
-        make_tech_row(),                                 # 行1 合法
-        make_tech_row(技术编号="T022", 标题=None),        # 行2 标题缺失 → error
-        make_tech_row(技术编号="T023", 展台编号="Z99"),   # 行3 新展台 → warning(自动占位)
-        make_tech_row(技术编号="T021"),                   # 行4 与行1 重复 → error
+        make_tech_row(标题="测试新成果"),                                 # 行1 合法 → T021
+        make_tech_row(标题=None),                                         # 行2 标题缺失 → error
+        make_tech_row(标题="测试新展台成果", 展台编号="Z99"),               # 行3 新展台 → warning(自动占位) → T022
+        make_tech_row(标题="测试新成果"),                                 # 行4 与行1 标题重复 → error
     ])
     r = await upload(client, content, headers=admin_headers)
     assert r.status_code == 200
@@ -144,10 +149,13 @@ async def test_validate_catches_errors(client, admin_headers):
     assert body["summary"]["error"] == 2
     assert body["summary"]["warning"] == 1
     assert body["rows"][0]["status"] == "ok"
+    assert body["rows"][0]["data"]["id"] == "T021"
+    assert body["rows"][2]["data"]["id"] == "T022"
     statuses = [row["status"] for row in body["rows"]]
     assert statuses == ["ok", "error", "warning", "error"]
     assert "标题" in ";".join(body["rows"][1]["errors"])
     assert "占位展台" in ";".join(body["rows"][2]["errors"])
+    assert "重复" in ";".join(body["rows"][3]["errors"])
 
 
 async def test_validate_warns_unknown_department(client, admin_headers):
@@ -158,29 +166,32 @@ async def test_validate_warns_unknown_department(client, admin_headers):
     assert body["rows"][0]["data"]  # warning 行仍返回 data
 
 
-async def test_validate_error_row_id_does_not_block_valid_row(client, admin_headers):
-    """error 行的编号不占用重复集合:后续同编号的合法行不得被误判重复。"""
+async def test_validate_error_row_does_not_block_valid_row(client, admin_headers):
+    """error 行的标题不占用重复集合也不消耗自动编号:后续同名合法行不得被误判重复。"""
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T500", 标题=None),  # 行1 缺标题 → error
-        make_tech_row(技术编号="T500"),             # 行2 合法,应放行
+        make_tech_row(标题="并发校验测试", 技术简介=None),  # 行1 缺简介 → error
+        make_tech_row(标题="并发校验测试"),                 # 行2 合法,应放行并分配 T021
     ])
     body = (await upload(client, content, headers=admin_headers)).json()
     statuses = [row["status"] for row in body["rows"]]
     assert statuses == ["error", "ok"]
+    assert body["rows"][1]["data"]["id"] == "T021"
 
 
-async def test_validate_flags_existing_library_id(client, admin_headers):
+async def test_validate_flags_existing_library_title(client, admin_headers):
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T001"),
-        make_tech_row(技术编号="T021"),
-        make_tech_row(技术编号="T021"),
+        make_tech_row(标题="自适应协作机器人系统"),  # 匹配库内 T001 → warning update
+        make_tech_row(标题="全新测试成果"),          # 新增 → ok create (T021)
+        make_tech_row(标题="全新测试成果"),          # 同批重复 → error
     ])
     body = (await upload(client, content, headers=admin_headers)).json()
     assert body["rows"][0]["status"] == "warning"
     assert body["rows"][0]["action"] == "update"
+    assert body["rows"][0]["data"]["id"] == "T001"
     assert "更新台账字段" in ";".join(body["rows"][0]["warnings"])
     assert body["rows"][1]["status"] == "ok"
     assert body["rows"][1]["action"] == "create"
+    assert body["rows"][1]["data"]["id"] == "T021"
     assert body["rows"][2]["status"] == "error"
 
 
@@ -201,7 +212,7 @@ async def test_commit_merges_and_new_department(client, isolated_lib, admin_head
 
 
 async def test_commit_upsert_updates_existing_and_preserves_ppt_fields(client, isolated_lib, admin_headers):
-    """Excel upsert 重复提交已有编号时更新台账字段,并无损保留已关联的 PPT 细节与图示。"""
+    """Excel 无技术编号列时按标题匹配已有成果更新台账字段,并无损保留已关联的 PPT 细节与图示。"""
     lib_before = load_library()
     t001 = get_tech(lib_before, "T001")
     t001["media"] = [{
@@ -216,7 +227,12 @@ async def test_commit_upsert_updates_existing_and_preserves_ppt_fields(client, i
     save_library(lib_before)
 
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T001", 展台编号="B03", 技术第一贡献人="李新工", 标题="自适应协作机器人系统V2"),
+        make_tech_row(
+            标题="自适应协作机器人系统",
+            展台编号="B03",
+            技术第一贡献人="李新工",
+            技术简介="Excel 更新后的最新简介",
+        ),
     ])
     validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
@@ -229,7 +245,8 @@ async def test_commit_upsert_updates_existing_and_preserves_ppt_fields(client, i
     assert body["skipped"] == 0
 
     updated = get_tech(load_library(), "T001")
-    assert updated["name"] == "自适应协作机器人系统V2"
+    assert updated["name"] == "自适应协作机器人系统"
+    assert updated["summary"] == "Excel 更新后的最新简介"
     assert updated["booth_id"] == "B03"
     assert updated["contributor"] == "李新工"
     assert updated["core_tech"] == "协作控制算法"
@@ -278,7 +295,7 @@ async def test_validate_rejects_oversized_upload(client, admin_headers, monkeypa
 async def test_imported_tech_is_recommendable_and_viewable(client, isolated_lib, admin_headers):
     """缝合测试:导入成功后,推荐链路、详情接口与全部技术接口均可用且支持新字段检索。"""
     content = build_workbook(tech_rows=[
-        make_tech_row(对哪些技术方向有诉求="光子计算协同"),
+        make_tech_row(推荐理由="光子计算协同"),
     ])
     validate_body = (await upload(client, content, headers=admin_headers)).json()
     ok_rows = [row for row in validate_body["rows"] if row["status"] != "error"]
@@ -320,7 +337,6 @@ async def test_validate_rejects_workbook_without_template_sheets(client, admin_h
 
 def make_commit_data(**overrides):
     data = {
-        "id": "T021",
         "name": "测试新成果",
         "department": "智能制造部",
         "contributor": "王工",
@@ -330,7 +346,6 @@ def make_commit_data(**overrides):
         "problems": "测试问题",
         "promotion": "测试推广情况",
         "recommend_reason": "测试推荐理由",
-        "tech_demands": "测试技术诉求",
         "cooperation_mode": "测试合作方式",
         "booth_id": "A12",
         "zone": "AI全栈",
@@ -387,12 +402,13 @@ async def test_empty_library_import_creates_booths_and_departments(client, tmp_p
     save_library({"techs": [], "booths": [], "experts": [], "departments": []})
 
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="R001", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="贡献甲", 现场专家="张三、李四"),
-        make_tech_row(技术编号="R002", 部门="新部门乙", 展台编号="N02", 技术第一贡献人="贡献乙", 现场专家="王五"),
-        make_tech_row(技术编号="R003", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="贡献丙", 现场专家="张三"),
+        make_tech_row(标题="成果甲", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="贡献甲", 现场专家="张三、李四"),
+        make_tech_row(标题="成果乙", 部门="新部门乙", 展台编号="N02", 技术第一贡献人="贡献乙", 现场专家="王五"),
+        make_tech_row(标题="成果丙", 部门="新部门甲", 展台编号="N01", 技术第一贡献人="贡献丙", 现场专家="张三"),
     ])
     validate_body = (await upload(client, content, headers=admin_headers)).json()
     assert validate_body["summary"]["error"] == 0
+    assert [row["data"]["id"] for row in validate_body["rows"]] == ["T001", "T002", "T003"]
     r = await client.post("/api/admin/import/commit",
                           json={"rows": validate_body["rows"]}, headers=admin_headers)
     assert r.status_code == 200
@@ -423,11 +439,13 @@ async def test_commit_rejects_unknown_sheet(client, admin_headers):
 async def test_commit_strips_injected_and_ignored_fields(client, isolated_lib, admin_headers):
     """data 携带模板外键或被丢弃列时,白名单必须剥离。"""
     injected = {
-        **make_commit_data(),
+        **make_commit_data(id="T021"),
         "evil": "注入",
         "tags": ["伪造"],
         "x": 999,
         "分部推荐排序": "1",
+        "对哪些技术方向有诉求": "不应保留",
+        "tech_demands": "不应保留",
         "技术展联系人": "张三",
         "dept_rank": "1",
         "expo_contact": "张三",
@@ -437,7 +455,10 @@ async def test_commit_strips_injected_and_ignored_fields(client, isolated_lib, a
     ]), headers=admin_headers)
     assert r.status_code == 200, r.text
     tech = get_tech(load_library(), "T021")
-    for forbidden in ("evil", "x", "分部推荐排序", "技术展联系人", "dept_rank", "expo_contact"):
+    for forbidden in (
+        "evil", "x", "分部推荐排序", "对哪些技术方向有诉求",
+        "tech_demands", "技术展联系人", "dept_rank", "expo_contact",
+    ):
         assert forbidden not in tech
     assert tech["tags"] == []
 
@@ -448,7 +469,7 @@ async def test_commit_rejects_overlong_field(client, isolated_lib, admin_headers
     ]), headers=admin_headers)
     assert ok_resp.status_code == 200, ok_resp.text
 
-    content = build_workbook(tech_rows=[make_tech_row(技术编号="T301", 技术简介="长" * 3001)])
+    content = build_workbook(tech_rows=[make_tech_row(标题="超长简介成果", 技术简介="长" * 3001)])
     val_resp = await upload(client, content, headers=admin_headers)
     assert val_resp.status_code == 200
     assert val_resp.json()["rows"][0]["status"] == "error"
@@ -472,13 +493,13 @@ async def test_commit_rejects_over_500_rows(client, admin_headers):
 async def test_validate_and_commit_zone_rules(client, isolated_lib, admin_headers):
     """四大展区 + AI全栈三分类校验、旧表兼容兜底、非 AI全栈忽略分类、同展台冲突首条优先。"""
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T031", 展台编号="Z01", 展区="不存在展区", 展区分类=""),
-        make_tech_row(技术编号="T032", 展台编号="Z02", 展区="AI全栈", 展区分类=""),
-        make_tech_row(技术编号="T033", 展台编号="Z03", 展区="AI全栈", 展区分类="非法分类"),
-        make_tech_row(技术编号="T034", 展台编号="Z04", 展区="安全", 展区分类="应用"),
-        make_tech_row(技术编号="T035", 展台编号="Z05", 展区="生态", 展区分类=""),
-        make_tech_row(技术编号="T036", 展台编号="Z05", 展区="综合", 展区分类=""),
-        make_tech_row(技术编号="T037", 展台编号="Z06", 部门="新材料研究院", 标题="未知实验装置", 技术领域="材料", 展区="", 展区分类=""),
+        make_tech_row(标题="展区测试1", 展台编号="Z01", 展区="不存在展区", 展区分类=""),
+        make_tech_row(标题="展区测试2", 展台编号="Z02", 展区="AI全栈", 展区分类=""),
+        make_tech_row(标题="展区测试3", 展台编号="Z03", 展区="AI全栈", 展区分类="非法分类"),
+        make_tech_row(标题="展区测试4", 展台编号="Z04", 展区="安全", 展区分类="应用"),
+        make_tech_row(标题="展区测试5", 展台编号="Z05", 展区="生态", 展区分类=""),
+        make_tech_row(标题="展区测试6", 展台编号="Z05", 展区="综合", 展区分类=""),
+        make_tech_row(部门="新材料研究院", 标题="未知实验装置", 技术领域="材料", 展台编号="Z06", 展区="", 展区分类=""),
     ])
     val_resp = await upload(client, content, headers=admin_headers)
     assert val_resp.status_code == 200
@@ -509,25 +530,25 @@ async def test_validate_and_commit_zone_rules(client, isolated_lib, admin_header
     assert (booths["Z05"]["zone"], booths["Z05"]["sub_zone"]) == ("生态", "")
     assert (booths["Z06"]["zone"], booths["Z06"]["sub_zone"]) == ("综合", "")
     # 展区信息保存在 booths.json，不冗余写入 techs.json
-    t034 = get_tech(load_library(), "T034")
-    assert "zone" not in t034 and "sub_zone" not in t034
+    saved_z04 = get_tech(load_library(), ok_rows[0]["data"]["id"])
+    assert "zone" not in saved_z04 and "sub_zone" not in saved_z04
 
 
 async def test_explicit_zone_overrides_prior_inferred_zone_in_same_batch(client, isolated_lib, admin_headers):
     """同展台第 1 行未填展区（兜底猜测），第 2 行显式填展区时，必须以显式展区为准而非被前面猜测反压。"""
     content = build_workbook(tech_rows=[
         make_tech_row(
-            技术编号="T041", 展台编号="Z10", 部门="新材料研究院",
+            展台编号="Z10", 部门="新材料研究院",
             标题="未知实验装置A", 技术领域="材料", 展区="", 展区分类="",
         ),
         make_tech_row(
-            技术编号="T042", 展台编号="Z10", 展区="安全", 展区分类="",
+            标题="安全方案B", 展台编号="Z10", 展区="安全", 展区分类="",
         ),
         make_tech_row(
-            技术编号="T043", 展台编号="Z10", 展区="", 展区分类="",
+            标题="延续方案C", 展台编号="Z10", 展区="", 展区分类="",
         ),
         make_tech_row(
-            技术编号="T044", 展台编号="Z10", 展区="生态", 展区分类="",
+            标题="冲突方案D", 展台编号="Z10", 展区="生态", 展区分类="",
         ),
     ])
     val_resp = await upload(client, content, headers=admin_headers)
@@ -550,14 +571,14 @@ async def test_explicit_zone_overrides_prior_inferred_zone_in_same_batch(client,
 async def test_error_row_does_not_pollute_batch_booth_zones(client, isolated_lib, admin_headers):
     """存在 blocking errors 的行不得写入 batch_booth_zones，避免污染后续同展台合法行。"""
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T051", 标题=None, 展台编号="Z11", 展区="安全", 展区分类=""),
-        make_tech_row(技术编号="T052", 展台编号="Z11", 展区="生态", 展区分类=""),
+        make_tech_row(标题=None, 展台编号="Z11", 展区="安全", 展区分类=""),
+        make_tech_row(标题="合法生态成果", 展台编号="Z11", 展区="生态", 展区分类=""),
         make_tech_row(
-            技术编号="T053", 标题=None, 展台编号="Z12",
+            标题=None, 展台编号="Z12",
             部门="能源技术部", 技术领域="新能源", 展区="", 展区分类="",
         ),
         make_tech_row(
-            技术编号="T054", 展台编号="Z12",
+            展台编号="Z12",
             部门="新材料研究院", 标题="未知实验装置B", 技术领域="材料", 展区="", 展区分类="",
         ),
     ])
@@ -574,8 +595,8 @@ async def test_error_row_does_not_pollute_batch_booth_zones(client, isolated_lib
 async def test_validate_warns_existing_booth_zone_change(client, isolated_lib, admin_headers):
     """显式填写展区与已有展台规范化展区不一致时，应给出改区 warning；一致时无 warning。"""
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T061", 展台编号="A12", 展区="AI全栈", 展区分类="应用"),
-        make_tech_row(技术编号="T062", 展台编号="B03", 展区="安全", 展区分类=""),
+        make_tech_row(标题="展区一致成果", 展台编号="A12", 展区="AI全栈", 展区分类="应用"),
+        make_tech_row(标题="展区变更成果", 展台编号="B03", 展区="安全", 展区分类=""),
     ])
     val_resp = await upload(client, content, headers=admin_headers)
     assert val_resp.status_code == 200
@@ -586,8 +607,8 @@ async def test_validate_warns_existing_booth_zone_change(client, isolated_lib, a
     assert any("AI全栈 · 应用" in w and "安全" in w and "变更" in w for w in rows[1]["warnings"])
 
 
-async def test_commit_rejects_duplicate_tech_ids_in_same_batch(client, isolated_lib, admin_headers):
-    """同批提交出现重复技术编号时，服务端直接 400 拒绝且不落库。"""
+async def test_commit_rejects_duplicate_tech_ids_and_titles_in_same_batch(client, isolated_lib, admin_headers):
+    """同批提交出现重复技术编号或无编号重复标题时，服务端直接 400 拒绝且不落库。"""
     before = library_snapshot(isolated_lib)
     r = await client.post("/api/admin/import/commit", json=commit_payload([
         {"sheet": "tech", "data": make_commit_data(id="T071", name="第一版")},
@@ -596,6 +617,27 @@ async def test_commit_rejects_duplicate_tech_ids_in_same_batch(client, isolated_
     assert r.status_code == 400
     assert "重复" in r.json()["detail"]
     assert library_snapshot(isolated_lib) == before
+
+    r2 = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": make_commit_data(name="同名冲突成果")},
+        {"sheet": "tech", "data": make_commit_data(name="同名冲突成果")},
+    ]), headers=admin_headers)
+    assert r2.status_code == 400
+    assert "重复" in r2.json()["detail"]
+    assert library_snapshot(isolated_lib) == before
+
+
+async def test_commit_auto_generates_id_when_omitted(client, isolated_lib, admin_headers):
+    """直接调用 commit 且不传 id 时,upsert 模式自动分配递增编号。"""
+    r = await client.post("/api/admin/import/commit", json=commit_payload([
+        {"sheet": "tech", "data": make_commit_data(name="自动编号成果1")},
+        {"sheet": "tech", "data": make_commit_data(name="自动编号成果2")},
+    ]), headers=admin_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["added"]["techs"] == 2
+    lib = load_library()
+    assert get_tech(lib, "T021")["name"] == "自动编号成果1"
+    assert get_tech(lib, "T022")["name"] == "自动编号成果2"
 
 
 async def test_import_validate_offloads_parse_workbook_to_thread(client, admin_headers, monkeypatch):
@@ -620,9 +662,9 @@ async def test_import_validate_offloads_parse_workbook_to_thread(client, admin_h
 async def test_validate_and_commit_require_onsite_experts(client, isolated_lib, admin_headers):
     """「现场专家」为强校验必填项:空值、纯空格或仅分隔符均拦截,不得回退第一贡献人。"""
     content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T081", 技术第一贡献人="张博士", 现场专家=""),
-        make_tech_row(技术编号="T082", 技术第一贡献人="李博士", 现场专家="   "),
-        make_tech_row(技术编号="T083", 技术第一贡献人="王博士", 现场专家="、、; "),
+        make_tech_row(标题="缺专家1", 技术第一贡献人="张博士", 现场专家=""),
+        make_tech_row(标题="缺专家2", 技术第一贡献人="李博士", 现场专家="   "),
+        make_tech_row(标题="缺专家3", 技术第一贡献人="王博士", 现场专家="、、; "),
     ])
     val_resp = await upload(client, content, headers=admin_headers)
     assert val_resp.status_code == 200
@@ -635,7 +677,7 @@ async def test_validate_and_commit_require_onsite_experts(client, isolated_lib, 
     commit_resp = await client.post(
         "/api/admin/import/commit",
         json=commit_payload([
-            {"sheet": "tech", "data": make_commit_data(id="T081", contributor="张博士", onsite_experts="、 ")},
+            {"sheet": "tech", "data": make_commit_data(contributor="张博士", onsite_experts="、 ")},
         ]),
         headers=admin_headers,
     )
@@ -653,9 +695,9 @@ async def test_upsert_cleans_up_stale_onsite_experts_and_supports_multiple(clien
 
     # 1. 初次导入:A12 挂 2 项成果(现场专家:张三、李四 + 李四、王五 -> 去重为 3 人),B03 挂 1 项(赵六)
     init_content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T101", 展台编号="A12", 技术第一贡献人="贡献A", 现场专家="张三、李四"),
-        make_tech_row(技术编号="T102", 展台编号="A12", 技术第一贡献人="贡献B", 现场专家="李四、王五"),
-        make_tech_row(技术编号="T103", 展台编号="B03", 技术第一贡献人="贡献C", 现场专家="赵六"),
+        make_tech_row(标题="成果A", 展台编号="A12", 技术第一贡献人="贡献A", 现场专家="张三、李四"),
+        make_tech_row(标题="成果B", 展台编号="A12", 技术第一贡献人="贡献B", 现场专家="李四、王五"),
+        make_tech_row(标题="成果C", 展台编号="B03", 技术第一贡献人="贡献C", 现场专家="赵六"),
     ])
     val1 = (await upload(client, init_content, headers=admin_headers)).json()
     r1 = await client.post("/api/admin/import/commit", json={"rows": val1["rows"]}, headers=admin_headers)
@@ -664,11 +706,12 @@ async def test_upsert_cleans_up_stale_onsite_experts_and_supports_multiple(clien
     assert [e["name"] for e in experts_by_booth(lib1, "A12")] == ["张三", "李四", "王五"]
     assert [e["name"] for e in experts_by_booth(lib1, "B03")] == ["赵六"]
 
-    # 2. Upsert 修改 T101 的现场专家(张三、李四 -> 孙七):张三不再被 A12 任何成果引用应被清理;李四仍被 T102 引用应保留
+    # 2. Upsert 修改 成果A(T001) 的现场专家(张三、李四 -> 孙七):张三不再被 A12 任何成果引用应被清理;李四仍被 成果B 引用应保留
     upd1_content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T101", 展台编号="A12", 技术第一贡献人="贡献A新版", 现场专家="孙七"),
+        make_tech_row(标题="成果A", 展台编号="A12", 技术第一贡献人="贡献A新版", 现场专家="孙七"),
     ])
     val2 = (await upload(client, upd1_content, headers=admin_headers)).json()
+    assert val2["rows"][0]["data"]["id"] == "T001"
     r2 = await client.post("/api/admin/import/commit", json={"rows": val2["rows"]}, headers=admin_headers)
     assert r2.status_code == 200
     assert r2.json()["added"]["experts"] == ["孙七"]
@@ -677,11 +720,12 @@ async def test_upsert_cleans_up_stale_onsite_experts_and_supports_multiple(clien
     assert [e["name"] for e in experts_by_booth(lib2, "A12")] == ["李四", "王五", "孙七"]
     assert all(e["name"] != "贡献A新版" for e in lib2["experts"])
 
-    # 3. Upsert 将 T101 从 A12 迁移到 B03(现场专家:孙七、周八):A12 清理孙七,B03 合并为多人(赵六、孙七、周八)
+    # 3. Upsert 将 成果A(T001) 从 A12 迁移到 B03(现场专家:孙七、周八):A12 清理孙七,B03 合并为多人(赵六、孙七、周八)
     upd2_content = build_workbook(tech_rows=[
-        make_tech_row(技术编号="T101", 展台编号="B03", 技术第一贡献人="贡献A新版", 现场专家="孙七、周八"),
+        make_tech_row(标题="成果A", 展台编号="B03", 技术第一贡献人="贡献A新版", 现场专家="孙七、周八"),
     ])
     val3 = (await upload(client, upd2_content, headers=admin_headers)).json()
+    assert val3["rows"][0]["data"]["id"] == "T001"
     r3 = await client.post("/api/admin/import/commit", json={"rows": val3["rows"]}, headers=admin_headers)
     assert r3.status_code == 200
     assert r3.json()["added"]["experts"] == ["孙七", "周八"]
@@ -689,7 +733,7 @@ async def test_upsert_cleans_up_stale_onsite_experts_and_supports_multiple(clien
     lib3 = load_library()
     assert [e["name"] for e in experts_by_booth(lib3, "A12")] == ["李四", "王五"]
     assert [e["name"] for e in experts_by_booth(lib3, "B03")] == ["赵六", "孙七", "周八"]
-    detail_b03 = (await client.get("/api/techs/T101")).json()
+    detail_b03 = (await client.get("/api/techs/T001")).json()
     assert [e["name"] for e in detail_b03["experts"]] == ["赵六", "孙七", "周八"]
     assert detail_b03["tech"]["contributor"] == "贡献A新版"
 
