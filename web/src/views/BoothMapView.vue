@@ -73,7 +73,7 @@ function goTech(techId) {
 
       <div class="map-page__head">
         <h1 class="map-page__title">展台地图</h1>
-        <p class="map-page__subtitle">四大展区一屏全览，轻点展台查看展出技术成果与在场交流专家</p>
+        <p class="map-page__subtitle">真实场地 54 展位一屏全览，支持按展区筛选与点击展台查看技术成果及现场专家</p>
       </div>
 
       <div v-if="loading" class="map-error kiosk-glass">加载中…</div>

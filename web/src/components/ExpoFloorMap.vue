@@ -21,8 +21,9 @@ const emit = defineEmits(['select'])
 
 const svgIdPrefix = useId()
 const gridPatternId = `${svgIdPrefix}-expo-floor-grid`
-const aiStackGradId = `${svgIdPrefix}-ai-stack-grad`
-const corridorGradId = `${svgIdPrefix}-corridor-grad`
+const stageGradId = `${svgIdPrefix}-stage-grad`
+const teaGradId = `${svgIdPrefix}-tea-grad`
+const checkinGradId = `${svgIdPrefix}-checkin-grad`
 
 const activeZone = ref('')
 const activeSubZone = ref('')
@@ -30,24 +31,21 @@ const searchText = ref('')
 
 const layout = computed(() => buildStructuredFloorLayout(props.booths))
 
-const corridorLandmarks = computed(() => {
-  const { x, y, w, h } = layout.value.corridor
-  const vw = layout.value.viewBox.width
-  const inset = 18
-  const leftW = 118
-  const leftH = 34
-  const centerW = 252
-  const centerH = 38
-  const rightW = 164
-  const rightH = 34
-  return {
-    left: { x: x + inset, y: y + (h - leftH) / 2, w: leftW, h: leftH },
-    center: { x: (vw - centerW) / 2, y: y + (h - centerH) / 2, w: centerW, h: centerH },
-    right: { x: x + w - rightW - inset, y: y + (h - rightH) / 2, w: rightW, h: rightH },
-    lineX1: x + inset + leftW + 16,
-    lineX2: x + w - inset - rightW - 16,
-    midY: y + h / 2,
+const audienceSeats = computed(() => {
+  const { rows, cols, startX, startY, seatW, seatH, gapX, gapY } = layout.value.landmarks.audience
+  const seats = []
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      seats.push({
+        key: `${r}-${c}`,
+        x: startX + c * (seatW + gapX),
+        y: startY + r * (seatH + gapY),
+        w: seatW,
+        h: seatH,
+      })
+    }
   }
+  return seats
 })
 
 const normalizedQuery = computed(() => searchText.value.trim().toLowerCase())
@@ -175,9 +173,13 @@ function fontSizeForCell(item) {
   const emWidth = estimateTextEmWidth(text)
   const padX = Math.min(10, item.w * 0.16)
   const availW = Math.max(6, item.w - padX)
-  const byHeight = item.h * 0.4
+  const byHeight = item.h * 0.42
   const byWidth = availW / emWidth
-  return Number(Math.max(6, Math.min(18, byHeight, byWidth)).toFixed(2))
+  return Number(Math.max(6, Math.min(14.5, byHeight, byWidth)).toFixed(2))
+}
+
+function verticalChars(text) {
+  return Array.from(String(text || ''))
 }
 </script>
 
@@ -267,7 +269,7 @@ function fontSizeForCell(item) {
       </div>
     </div>
 
-    <!-- 结构化展馆 SVG 平面图 -->
+    <!-- 实际场地布局 SVG 平面图 -->
     <div class="expo-map__frame">
       <svg
         :viewBox="`0 0 ${layout.viewBox.width} ${layout.viewBox.height}`"
@@ -277,16 +279,21 @@ function fontSizeForCell(item) {
       >
         <defs>
           <pattern :id="gridPatternId" width="24" height="24" patternUnits="userSpaceOnUse">
-            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.10)" stroke-width="0.8" />
+            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.08)" stroke-width="0.8" />
           </pattern>
-          <linearGradient :id="aiStackGradId" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="rgba(76, 111, 255, 0.14)" />
-            <stop offset="100%" stop-color="rgba(139, 92, 246, 0.10)" />
+          <linearGradient :id="stageGradId" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#1e40af" stop-opacity="0.82" />
+            <stop offset="50%" stop-color="#2563eb" stop-opacity="0.92" />
+            <stop offset="100%" stop-color="#1e40af" stop-opacity="0.82" />
           </linearGradient>
-          <linearGradient :id="corridorGradId" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stop-color="rgba(14, 165, 233, 0.10)" />
-            <stop offset="50%" stop-color="rgba(56, 189, 248, 0.18)" />
-            <stop offset="100%" stop-color="rgba(14, 165, 233, 0.10)" />
+          <linearGradient :id="teaGradId" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="rgba(139, 92, 246, 0.28)" />
+            <stop offset="50%" stop-color="rgba(167, 139, 250, 0.36)" />
+            <stop offset="100%" stop-color="rgba(139, 92, 246, 0.28)" />
+          </linearGradient>
+          <linearGradient :id="checkinGradId" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="rgba(14, 165, 233, 0.24)" />
+            <stop offset="100%" stop-color="rgba(56, 189, 248, 0.16)" />
           </linearGradient>
         </defs>
 
@@ -294,237 +301,391 @@ function fontSizeForCell(item) {
         <rect x="0" y="0" :width="layout.viewBox.width" :height="layout.viewBox.height" rx="18" fill="#071330" />
         <rect x="0" y="0" :width="layout.viewBox.width" :height="layout.viewBox.height" rx="18" :fill="`url(#${gridPatternId})`" />
 
-        <!-- 上半区：AI全栈大区外框 -->
-        <g :opacity="!activeZone || activeZone === AI_STACK_ZONE ? 1 : 0.42" class="expo-zone-group">
+        <!-- 主展厅建筑轮廓与结构柱井 -->
+        <g class="venue-architecture">
+          <!-- 主展厅室内地坪 -->
           <rect
-            :x="layout.aiStackBox.x"
-            :y="layout.aiStackBox.y"
-            :width="layout.aiStackBox.w"
-            :height="layout.aiStackBox.h"
-            rx="16"
-            :fill="`url(#${aiStackGradId})`"
-            stroke="rgba(96, 165, 250, 0.42)"
+            :x="layout.landmarks.hall.x"
+            :y="layout.landmarks.hall.y"
+            :width="layout.landmarks.hall.w"
+            :height="layout.landmarks.hall.h"
+            fill="rgba(10, 25, 60, 0.52)"
+            stroke="rgba(59, 130, 246, 0.45)"
             stroke-width="1.6"
           />
-          <circle
-            :cx="layout.aiStackBox.x + 22"
-            :cy="layout.aiStackBox.y + 22"
-            r="5.5"
-            :fill="layout.aiStackBox.color"
+
+          <!-- 北侧建筑墙体与双开门（左上、右上） -->
+          <rect x="52" y="42" width="88" height="20" fill="rgba(30, 58, 138, 0.35)" stroke="#3b82f6" stroke-width="1.5" />
+          <path d="M144 52 A28 28 0 0 1 172 24 L172 52 M200 52 A28 28 0 0 0 172 24" fill="none" stroke="rgba(148, 163, 184, 0.55)" stroke-width="1.3" />
+          <rect x="204" y="42" width="714" height="16" fill="rgba(30, 58, 138, 0.35)" stroke="#3b82f6" stroke-width="1.5" />
+          <!-- 舞台正后方双建筑柱体 -->
+          <rect x="518" y="42" width="44" height="22" fill="rgba(100, 116, 139, 0.42)" stroke="rgba(148, 163, 184, 0.45)" stroke-width="1" />
+          <rect x="582" y="42" width="44" height="22" fill="rgba(100, 116, 139, 0.42)" stroke="rgba(148, 163, 184, 0.45)" stroke-width="1" />
+          <path d="M922 52 A28 28 0 0 1 950 24 L950 52 M978 52 A28 28 0 0 0 950 24" fill="none" stroke="rgba(148, 163, 184, 0.55)" stroke-width="1.3" />
+          <rect x="982" y="42" width="116" height="20" fill="rgba(30, 58, 138, 0.35)" stroke="#3b82f6" stroke-width="1.5" />
+
+          <!-- 西侧结构墙段 + 通道门 -->
+          <rect x="52" y="62" width="44" height="176" fill="rgba(30, 58, 138, 0.28)" stroke="#3b82f6" stroke-width="1.5" />
+          <line x1="52" y1="62" x2="96" y2="112" stroke="rgba(148, 163, 184, 0.24)" stroke-width="1" />
+          <line x1="96" y1="62" x2="52" y2="112" stroke="rgba(148, 163, 184, 0.24)" stroke-width="1" />
+          <!-- 西侧上通道双开门 -->
+          <path d="M96 242 A26 26 0 0 0 70 268 L96 268 M96 294 A26 26 0 0 1 70 268" fill="none" stroke="rgba(148, 163, 184, 0.5)" stroke-width="1.3" />
+          <rect x="52" y="298" width="44" height="296" fill="rgba(30, 58, 138, 0.28)" stroke="#3b82f6" stroke-width="1.5" />
+          <rect x="56" y="408" width="36" height="82" fill="rgba(100, 116, 139, 0.34)" />
+          <!-- 西侧下通道门 -->
+          <path d="M96 598 A28 28 0 0 0 68 626 L96 626 M96 654 A28 28 0 0 1 68 626" fill="none" stroke="rgba(148, 163, 184, 0.5)" stroke-width="1.3" />
+
+          <!-- 东侧结构墙段 + 通道门 -->
+          <rect x="1054" y="62" width="44" height="176" fill="rgba(30, 58, 138, 0.28)" stroke="#3b82f6" stroke-width="1.5" />
+          <line x1="1054" y1="62" x2="1098" y2="112" stroke="rgba(148, 163, 184, 0.24)" stroke-width="1" />
+          <line x1="1098" y1="62" x2="1054" y2="112" stroke="rgba(148, 163, 184, 0.24)" stroke-width="1" />
+          <!-- 东侧上通道门 -->
+          <path d="M1054 242 A26 26 0 0 1 1080 268 L1054 268 M1054 294 A26 26 0 0 0 1080 268" fill="none" stroke="rgba(148, 163, 184, 0.5)" stroke-width="1.3" />
+          <rect x="1054" y="298" width="44" height="296" fill="rgba(30, 58, 138, 0.28)" stroke="#3b82f6" stroke-width="1.5" />
+          <rect x="1058" y="408" width="36" height="82" fill="rgba(100, 116, 139, 0.34)" />
+          <!-- 东侧摊主入口示意箭头 -->
+          <path d="M1050 444 L1038 450 L1050 456" fill="none" stroke="#7dd3fc" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          <!-- 东侧下通道门 -->
+          <path d="M1054 598 A28 28 0 0 1 1082 626 L1054 626 M1054 654 A28 28 0 0 0 1082 626" fill="none" stroke="rgba(148, 163, 184, 0.5)" stroke-width="1.3" />
+
+          <!-- 底部结构立柱与中轴方柱 -->
+          <rect x="234" y="778" width="26" height="26" rx="3" fill="rgba(148, 163, 184, 0.38)" stroke="rgba(148, 163, 184, 0.55)" stroke-width="1" />
+          <rect x="546" y="766" width="54" height="54" rx="4" fill="none" stroke="rgba(148, 163, 184, 0.45)" stroke-width="2.4" />
+          <rect x="562" y="782" width="22" height="22" rx="2" fill="rgba(148, 163, 184, 0.42)" />
+          <rect x="886" y="778" width="26" height="26" rx="3" fill="rgba(148, 163, 184, 0.38)" stroke="rgba(148, 163, 184, 0.55)" stroke-width="1" />
+
+          <!-- 底部场馆红线边界 -->
+          <line x1="16" y1="834" x2="1184" y2="834" stroke="rgba(244, 63, 94, 0.72)" stroke-width="2.4" />
+        </g>
+
+        <!-- 北侧外部：参展人员签到区 -->
+        <g class="venue-landmark">
+          <rect
+            :x="layout.landmarks.visitorCheckin.x"
+            :y="layout.landmarks.visitorCheckin.y"
+            :width="layout.landmarks.visitorCheckin.w"
+            :height="layout.landmarks.visitorCheckin.h"
+            rx="8"
+            :fill="`url(#${checkinGradId})`"
+            stroke="rgba(56, 189, 248, 0.55)"
+            stroke-width="1.3"
           />
           <text
-            :x="layout.aiStackBox.x + 35"
-            :y="layout.aiStackBox.y + 27.5"
-            font-size="16"
+            :x="layout.landmarks.visitorCheckin.x + layout.landmarks.visitorCheckin.w / 2"
+            :y="layout.landmarks.visitorCheckin.y + 21"
+            text-anchor="middle"
+            font-size="14"
+            font-weight="700"
+            fill="#bae6fd"
+          >
+            {{ layout.landmarks.visitorCheckin.label }}
+          </text>
+        </g>
+
+        <!-- 顶部中央：舞台 + 签约台 + 分隔线 -->
+        <g class="venue-landmark">
+          <rect
+            :x="layout.landmarks.stage.x"
+            :y="layout.landmarks.stage.y"
+            :width="layout.landmarks.stage.w"
+            :height="layout.landmarks.stage.h"
+            rx="8"
+            :fill="`url(#${stageGradId})`"
+            stroke="rgba(147, 197, 253, 0.65)"
+            stroke-width="1.5"
+          />
+          <text
+            :x="layout.landmarks.stage.x + layout.landmarks.stage.w / 2"
+            :y="layout.landmarks.stage.y + 34"
+            text-anchor="middle"
+            font-size="17"
             font-weight="800"
             fill="#ffffff"
+            letter-spacing="1.5"
           >
-            {{ layout.aiStackBox.title }} · 核心展区
+            {{ layout.landmarks.stage.label }}
           </text>
+          <line
+            :x1="layout.landmarks.stageDivider.x1"
+            :y1="layout.landmarks.stageDivider.y"
+            :x2="layout.landmarks.stageDivider.x2"
+            :y2="layout.landmarks.stageDivider.y"
+            stroke="rgba(248, 113, 113, 0.68)"
+            stroke-width="1.8"
+          />
+        </g>
+
+        <!-- 左上：签约登记 -->
+        <g class="venue-landmark">
           <rect
-            :x="layout.aiStackBox.x + layout.aiStackBox.w - 102"
-            :y="layout.aiStackBox.y + 10"
-            width="86"
-            height="24"
-            rx="12"
-            fill="rgba(76, 111, 255, 0.25)"
-            stroke="rgba(147, 197, 253, 0.35)"
-            stroke-width="1"
+            :x="layout.landmarks.signingReg.x"
+            :y="layout.landmarks.signingReg.y"
+            :width="layout.landmarks.signingReg.w"
+            :height="layout.landmarks.signingReg.h"
+            rx="7"
+            fill="rgba(251, 146, 60, 0.24)"
+            stroke="rgba(251, 146, 60, 0.72)"
+            stroke-width="1.3"
           />
           <text
-            :x="layout.aiStackBox.x + layout.aiStackBox.w - 59"
-            :y="layout.aiStackBox.y + 26"
+            v-for="(ch, idx) in verticalChars(layout.landmarks.signingReg.label)"
+            :key="`reg-${idx}`"
+            :x="layout.landmarks.signingReg.x + layout.landmarks.signingReg.w / 2"
+            :y="layout.landmarks.signingReg.y + 52 + idx * 26"
             text-anchor="middle"
-            font-size="12.5"
+            font-size="14"
+            font-weight="700"
+            fill="#fed7aa"
+          >
+            {{ ch }}
+          </text>
+        </g>
+
+        <!-- 舞台下方：三排观众席 -->
+        <g class="venue-audience" aria-hidden="true">
+          <rect
+            v-for="seat in audienceSeats"
+            :key="seat.key"
+            :x="seat.x"
+            :y="seat.y"
+            :width="seat.w"
+            :height="seat.h"
+            rx="3"
+            fill="rgba(199, 210, 254, 0.14)"
+            stroke="rgba(165, 180, 252, 0.34)"
+            stroke-width="1"
+          />
+        </g>
+
+        <!-- 左侧中部：签约沟通区（3 张圆桌 + 花括号 + 竖排文字） -->
+        <g class="venue-landmark">
+          <circle
+            v-for="(cy, idx) in layout.landmarks.signingTalk.circlesY"
+            :key="`talk-${idx}`"
+            :cx="layout.landmarks.signingTalk.cx"
+            :cy="cy"
+            :r="layout.landmarks.signingTalk.r"
+            fill="rgba(59, 130, 246, 0.34)"
+            stroke="#60a5fa"
+            stroke-width="1.5"
+          />
+          <path
+            d="M 160 280 Q 168 280 168 294 L 168 344 Q 168 356 176 356 Q 168 356 168 368 L 168 418 Q 168 432 160 432"
+            fill="none"
+            stroke="rgba(147, 197, 253, 0.65)"
+            stroke-width="1.4"
+          />
+          <text
+            v-for="(ch, idx) in verticalChars(layout.landmarks.signingTalk.label)"
+            :key="`talk-lbl-${idx}`"
+            :x="layout.landmarks.signingTalk.labelX + 8"
+            :y="314 + idx * 22"
+            text-anchor="middle"
+            font-size="13"
             font-weight="700"
             fill="#bfdbfe"
           >
-            {{ layout.aiStackBox.count }} 展台
+            {{ ch }}
           </text>
         </g>
 
-        <!-- AI全栈内嵌 3 个子区岛 -->
-        <g
-          v-for="island in layout.subZones"
-          :key="island.key"
-          class="expo-island"
-          :opacity="matchesZoneFilter(island.zone, island.subZone) ? 1 : 0.32"
-        >
+        <!-- 右侧外部：摊主签到区 -->
+        <g class="venue-landmark">
           <rect
-            :x="island.box.x"
-            :y="island.box.y"
-            :width="island.box.w"
-            :height="island.box.h"
-            rx="12"
-            fill="rgba(9, 22, 54, 0.78)"
-            :stroke="island.color"
-            stroke-opacity="0.45"
+            :x="layout.landmarks.exhibitorCheckin.x"
+            :y="layout.landmarks.exhibitorCheckin.y"
+            :width="layout.landmarks.exhibitorCheckin.w"
+            :height="layout.landmarks.exhibitorCheckin.h"
+            rx="8"
+            :fill="`url(#${checkinGradId})`"
+            stroke="rgba(56, 189, 248, 0.55)"
             stroke-width="1.3"
           />
-          <rect
-            :x="island.box.x"
-            :y="island.box.y"
-            :width="island.box.w"
-            height="34"
-            rx="12"
-            :fill="island.color"
-            fill-opacity="0.14"
-          />
-          <circle
-            :cx="island.box.x + 16"
-            :cy="island.box.y + 18"
-            r="4.5"
-            :fill="island.color"
-          />
           <text
-            :x="island.box.x + 27"
-            :y="island.box.y + 22.5"
+            v-for="(ch, idx) in verticalChars(layout.landmarks.exhibitorCheckin.label)"
+            :key="`ex-${idx}`"
+            :x="layout.landmarks.exhibitorCheckin.x + layout.landmarks.exhibitorCheckin.w / 2"
+            :y="layout.landmarks.exhibitorCheckin.y + 42 + idx * 27"
+            text-anchor="middle"
             font-size="14"
             font-weight="700"
-            fill="#f1f5f9"
+            fill="#bae6fd"
           >
-            {{ island.title }}
-          </text>
-          <text
-            :x="island.box.x + island.box.w - 14"
-            :y="island.box.y + 22"
-            text-anchor="end"
-            font-size="12"
-            font-weight="600"
-            fill="#93c5fd"
-          >
-            {{ island.count }} 展台
+            {{ ch }}
           </text>
         </g>
 
-        <!-- 中庭主通道与场馆地标 -->
-        <g class="expo-corridor">
+        <!-- 底部左侧：控制室 -->
+        <g class="venue-landmark">
           <rect
-            :x="layout.corridor.x"
-            :y="layout.corridor.y"
-            :width="layout.corridor.w"
-            :height="layout.corridor.h"
-            rx="12"
-            :fill="`url(#${corridorGradId})`"
-            stroke="rgba(56, 189, 248, 0.30)"
-            stroke-width="1.2"
-            stroke-dasharray="6 4"
-          />
-          <line
-            :x1="corridorLandmarks.lineX1"
-            :y1="corridorLandmarks.midY"
-            :x2="corridorLandmarks.lineX2"
-            :y2="corridorLandmarks.midY"
-            stroke="rgba(125, 211, 252, 0.25)"
-            stroke-width="1.6"
-            stroke-dasharray="10 8"
-          />
-
-          <!-- 左地标：主入口 -->
-          <g :transform="`translate(${corridorLandmarks.left.x}, ${corridorLandmarks.left.y})`">
-            <rect
-              :width="corridorLandmarks.left.w"
-              :height="corridorLandmarks.left.h"
-              rx="17"
-              fill="rgba(16, 185, 129, 0.22)"
-              stroke="#34d399"
-              stroke-width="1.2"
-            />
-            <path d="M18 17 L28 17 M24 12 L29 17 L24 22" fill="none" stroke="#6ee7b7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-            <text x="68" y="21.5" text-anchor="middle" font-size="13.5" font-weight="700" fill="#a7f3d0">
-              主入口
-            </text>
-          </g>
-
-          <!-- 中地标：AI 导览机（您在这里） -->
-          <g :transform="`translate(${corridorLandmarks.center.x}, ${corridorLandmarks.center.y})`">
-            <rect
-              :width="corridorLandmarks.center.w"
-              :height="corridorLandmarks.center.h"
-              rx="19"
-              fill="rgba(8, 145, 178, 0.34)"
-              stroke="#22d3ee"
-              stroke-width="1.5"
-            />
-            <circle cx="24" cy="19" r="6" fill="#22d3ee" class="expo-kiosk-dot" />
-            <circle cx="24" cy="19" r="3" fill="#ffffff" />
-            <text x="138" y="24" text-anchor="middle" font-size="14" font-weight="800" fill="#ecfeff">
-              AI 导览机（您在这里）
-            </text>
-          </g>
-
-          <!-- 右地标：主通道指引 -->
-          <g :transform="`translate(${corridorLandmarks.right.x}, ${corridorLandmarks.right.y})`">
-            <rect
-              :width="corridorLandmarks.right.w"
-              :height="corridorLandmarks.right.h"
-              rx="17"
-              fill="rgba(15, 34, 78, 0.78)"
-              stroke="rgba(147, 197, 253, 0.42)"
-              stroke-width="1.1"
-            />
-            <text x="74" y="21.5" text-anchor="middle" font-size="13" font-weight="600" fill="#bae6fd">
-              主通道指引
-            </text>
-            <path d="M128 17 L142 17 M137 12 L143 17 L137 22" fill="none" stroke="#7dd3fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-          </g>
-        </g>
-
-        <!-- 下半区：安全 / 生态 / 综合 三大展区岛 -->
-        <g
-          v-for="island in layout.bottomZones"
-          :key="island.key"
-          class="expo-island"
-          :opacity="matchesZoneFilter(island.zone) ? 1 : 0.32"
-        >
-          <rect
-            :x="island.box.x"
-            :y="island.box.y"
-            :width="island.box.w"
-            :height="island.box.h"
-            rx="14"
-            fill="rgba(10, 24, 58, 0.84)"
-            :stroke="island.color"
-            stroke-opacity="0.55"
+            :x="layout.landmarks.controlRoom.x"
+            :y="layout.landmarks.controlRoom.y"
+            :width="layout.landmarks.controlRoom.w"
+            :height="layout.landmarks.controlRoom.h"
+            rx="6"
+            fill="rgba(15, 23, 42, 0.72)"
+            stroke="rgba(59, 130, 246, 0.55)"
             stroke-width="1.5"
           />
-          <rect
-            :x="island.box.x"
-            :y="island.box.y"
-            :width="island.box.w"
-            height="36"
-            rx="14"
-            :fill="island.color"
-            fill-opacity="0.16"
-          />
-          <circle
-            :cx="island.box.x + 18"
-            :cy="island.box.y + 18"
-            r="5"
-            :fill="island.color"
-          />
           <text
-            :x="island.box.x + 30"
-            :y="island.box.y + 23"
-            font-size="15.5"
-            font-weight="800"
-            fill="#ffffff"
+            :x="layout.landmarks.controlRoom.x + layout.landmarks.controlRoom.w / 2"
+            :y="layout.landmarks.controlRoom.y + 68"
+            text-anchor="middle"
+            font-size="12"
+            font-weight="700"
+            fill="#94a3b8"
+            letter-spacing="0.6"
           >
-            {{ island.title }}展区
+            {{ layout.landmarks.controlRoom.titleEn }}
           </text>
           <text
-            :x="island.box.x + island.box.w - 16"
-            :y="island.box.y + 22.5"
-            text-anchor="end"
-            font-size="12.5"
+            :x="layout.landmarks.controlRoom.x + layout.landmarks.controlRoom.w / 2"
+            :y="layout.landmarks.controlRoom.y + 94"
+            text-anchor="middle"
+            font-size="14.5"
             font-weight="700"
             fill="#cbd5e1"
           >
-            {{ island.count }} 展台
+            {{ layout.landmarks.controlRoom.titleCn }}
           </text>
         </g>
 
-        <!-- 50 个展台节点 -->
+        <!-- 底部右侧：备餐间 -->
+        <g class="venue-landmark">
+          <rect
+            :x="layout.landmarks.foodPrep.x"
+            :y="layout.landmarks.foodPrep.y"
+            :width="layout.landmarks.foodPrep.w"
+            :height="layout.landmarks.foodPrep.h"
+            rx="6"
+            fill="rgba(15, 23, 42, 0.72)"
+            stroke="rgba(59, 130, 246, 0.55)"
+            stroke-width="1.5"
+          />
+          <text
+            :x="layout.landmarks.foodPrep.x + layout.landmarks.foodPrep.w / 2"
+            :y="layout.landmarks.foodPrep.y + 68"
+            text-anchor="middle"
+            font-size="12"
+            font-weight="700"
+            fill="#94a3b8"
+            letter-spacing="0.6"
+          >
+            {{ layout.landmarks.foodPrep.titleEn }}
+          </text>
+          <text
+            :x="layout.landmarks.foodPrep.x + layout.landmarks.foodPrep.w / 2"
+            :y="layout.landmarks.foodPrep.y + 94"
+            text-anchor="middle"
+            font-size="14.5"
+            font-weight="700"
+            fill="#cbd5e1"
+          >
+            {{ layout.landmarks.foodPrep.titleCn }}
+          </text>
+        </g>
+
+        <!-- 底部功能条：茶歇区域 & 签约奖+参展礼 -->
+        <g class="venue-landmark">
+          <rect
+            :x="layout.landmarks.teaArea.x"
+            :y="layout.landmarks.teaArea.y"
+            :width="layout.landmarks.teaArea.w"
+            :height="layout.landmarks.teaArea.h"
+            rx="8"
+            :fill="`url(#${teaGradId})`"
+            stroke="rgba(196, 181, 253, 0.55)"
+            stroke-width="1.3"
+          />
+          <text
+            :x="layout.landmarks.teaArea.x + layout.landmarks.teaArea.w / 2"
+            :y="layout.landmarks.teaArea.y + 24"
+            text-anchor="middle"
+            font-size="14"
+            font-weight="700"
+            fill="#ede9fe"
+          >
+            {{ layout.landmarks.teaArea.label }}
+          </text>
+
+          <rect
+            :x="layout.landmarks.giftArea.x"
+            :y="layout.landmarks.giftArea.y"
+            :width="layout.landmarks.giftArea.w"
+            :height="layout.landmarks.giftArea.h"
+            rx="8"
+            :fill="`url(#${teaGradId})`"
+            stroke="rgba(196, 181, 253, 0.55)"
+            stroke-width="1.3"
+          />
+          <text
+            :x="layout.landmarks.giftArea.x + layout.landmarks.giftArea.w / 2"
+            :y="layout.landmarks.giftArea.y + 24"
+            text-anchor="middle"
+            font-size="14"
+            font-weight="700"
+            fill="#ede9fe"
+          >
+            {{ layout.landmarks.giftArea.label }}
+          </text>
+        </g>
+
+        <!-- 27 组双联展台两侧展板翼片（还原平面图双联展台形态） -->
+        <g v-if="!layout.denseOverflow" class="venue-pair-wings" aria-hidden="true">
+          <g v-for="pair in layout.pairs" :key="pair.key">
+            <line
+              :x1="pair.x - 10"
+              :y1="pair.y + 12"
+              :x2="pair.x - 1"
+              :y2="pair.y + pair.h + 1"
+              stroke="rgba(134, 239, 172, 0.34)"
+              stroke-width="4.5"
+              stroke-linecap="round"
+            />
+            <line
+              :x1="pair.x + pair.w + 10"
+              :y1="pair.y + 12"
+              :x2="pair.x + pair.w + 1"
+              :y2="pair.y + pair.h + 1"
+              stroke="rgba(134, 239, 172, 0.34)"
+              stroke-width="4.5"
+              stroke-linecap="round"
+            />
+          </g>
+        </g>
+
+        <!-- 未占用物理展位（保留 54 展位真实编号骨架，不可点击、不计入 .map-booth） -->
+        <g
+          v-for="slot in layout.emptySlots"
+          :key="`empty-${slot.slotId}`"
+          class="map-slot map-slot--empty"
+          aria-hidden="true"
+        >
+          <title>空展位 {{ slot.slotId }}</title>
+          <rect
+            :x="slot.x"
+            :y="slot.y"
+            :width="slot.w"
+            :height="slot.h"
+            rx="5"
+            fill="rgba(148, 163, 184, 0.08)"
+            stroke="rgba(148, 163, 184, 0.28)"
+            stroke-width="1.1"
+            stroke-dasharray="3 2"
+          />
+          <text
+            :x="slot.x + slot.w / 2"
+            :y="slot.y + slot.h / 2 + 4"
+            text-anchor="middle"
+            font-size="11.5"
+            font-weight="600"
+            fill="rgba(148, 163, 184, 0.45)"
+          >
+            {{ slot.slotId }}
+          </text>
+        </g>
+
+        <!-- 已落位展台节点（可交互、按四大展区配色、支持筛选与搜索定位） -->
         <g
           v-for="item in layout.booths"
           :key="item.booth.id"
@@ -542,16 +703,31 @@ function fontSizeForCell(item) {
           @keydown.enter.prevent="selectBooth(item.booth)"
           @keydown.space.prevent="selectBooth(item.booth)"
         >
-          <title>{{ item.booth.id }} · {{ item.booth.name }}（{{ item.booth.department }}）</title>
+          <title>
+            {{ item.booth.id }}{{ item.slotId && item.slotId !== item.booth.id ? `（展位 ${item.slotId}）` : '' }} · {{ item.booth.name }}（{{ item.booth.department }}）
+          </title>
 
-          <!-- 定位脉冲光环（仅对未淡出的命中/可见展台显示） -->
+          <!-- 当展台号与物理位号不同时，在上方淡显物理位号（如 1-1）便于现场对照 -->
+          <text
+            v-if="item.slotId && item.slotId !== item.booth.id"
+            :x="item.x + item.w / 2"
+            :y="item.y - 6"
+            text-anchor="middle"
+            font-size="10"
+            font-weight="600"
+            fill="rgba(148, 163, 184, 0.72)"
+          >
+            {{ item.slotId }}
+          </text>
+
+          <!-- 定位脉冲光环 -->
           <rect
             v-if="item.booth.id === pulseId && isBoothVisible(item)"
             :x="item.x - 4"
             :y="item.y - 4"
             :width="item.w + 8"
             :height="item.h + 8"
-            rx="11"
+            rx="8"
             fill="none"
             stroke="#38bdf8"
             stroke-width="2.4"
@@ -563,15 +739,15 @@ function fontSizeForCell(item) {
             :y="item.y"
             :width="item.w"
             :height="item.h"
-            rx="8"
+            rx="5"
             :fill="item.color"
-            :fill-opacity="item.booth.id === selectedId ? 0.94 : 0.34"
+            :fill-opacity="item.booth.id === selectedId ? 0.94 : 0.44"
             :stroke="item.booth.id === selectedId ? '#ffffff' : (normalizedQuery && isBoothVisible(item) ? '#38bdf8' : item.color)"
-            :stroke-width="item.booth.id === selectedId ? 2.4 : (normalizedQuery && isBoothVisible(item) ? 2 : 1.3)"
+            :stroke-width="item.booth.id === selectedId ? 2.2 : (normalizedQuery && isBoothVisible(item) ? 2 : 1.3)"
           />
           <text
             :x="item.x + item.w / 2"
-            :y="item.y + item.h / 2 + fontSizeForCell(item) * 0.35"
+            :y="item.y + item.h / 2 + fontSizeForCell(item) * 0.36"
             text-anchor="middle"
             :font-size="fontSizeForCell(item)"
             font-weight="800"
@@ -584,14 +760,14 @@ function fontSizeForCell(item) {
         <!-- 底部展馆标语 -->
         <text
           :x="layout.viewBox.width / 2"
-          :y="layout.viewBox.height - 9"
+          :y="layout.viewBox.height - 8"
           text-anchor="middle"
-          font-size="12.5"
+          font-size="12"
           font-weight="500"
           fill="#7da0d6"
           letter-spacing="1.6"
         >
-          2026年北研创新技术展 · 展馆智能导览平面图
+          2026年北研创新技术展 · 展馆场地展位分布图
         </text>
       </svg>
 
@@ -832,11 +1008,6 @@ function fontSizeForCell(item) {
   display: block;
 }
 
-.expo-zone-group,
-.expo-island {
-  transition: opacity 0.2s var(--ease-out, ease);
-}
-
 .map-booth {
   cursor: pointer;
   transition: opacity 0.2s var(--ease-out, ease);
@@ -847,7 +1018,7 @@ function fontSizeForCell(item) {
 }
 
 .map-booth:hover rect {
-  fill-opacity: 0.78;
+  fill-opacity: 0.82;
 }
 
 .map-booth--dimmed {
@@ -858,12 +1029,6 @@ function fontSizeForCell(item) {
   transform-box: fill-box;
   transform-origin: center;
   animation: expoBoothPulse 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
-}
-
-.expo-kiosk-dot {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: expoKioskPing 2.2s ease-out infinite;
 }
 
 @keyframes expoBoothPulse {
@@ -881,24 +1046,8 @@ function fontSizeForCell(item) {
   }
 }
 
-@keyframes expoKioskPing {
-  0% {
-    transform: scale(0.85);
-    opacity: 0.9;
-  }
-  70% {
-    transform: scale(1.7);
-    opacity: 0.15;
-  }
-  100% {
-    transform: scale(1.7);
-    opacity: 0.15;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .expo-booth-pulse,
-  .expo-kiosk-dot {
+  .expo-booth-pulse {
     animation: none;
   }
 }

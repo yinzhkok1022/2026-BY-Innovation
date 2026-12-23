@@ -1,45 +1,200 @@
 /**
- * 结构化展馆平面图自动排座引擎：
- * - 上半区：AI全栈（内嵌 辅助研发 / 基础设施 / 应用 三个子区岛）
- * - 中庭：主通道、主入口、AI 导览机（您在这里）
- * - 下半区：安全 / 生态 / 综合 三大展区岛
- * 按实际展台数量弹性分配岛宽与网格行列，50+ 展台一屏全显且永不重叠。
+ * 2026 北研创新技术展 · 实际场地展台布局引擎：
+ * 按真实场地平面图构建 54 个固定展位（1-1 ~ 5-10，6-1 ~ 6-4）：
+ * - 第 1~5 排：每排 5 组双联展台（自右向左编号 r-1 ~ r-10）
+ * - 第 6 排：右侧 2 组双联展台（6-1 ~ 6-4，对齐 4-3 / 2-1 列）
+ * - 匹配到真实展位号（如 1-1、5-10、6-4）的展台精准落位对应物理展位；
+ *   其他编号（如演示数据 A12/B03/C10）按展区分组有序分配至空闲展位；
+ *   超过 54 个展台时自动切换展区高密度网格兜底，确保永不越界、永不重叠。
  */
 
 import {
   AI_STACK_SUB_ZONES,
   AI_STACK_ZONE,
-  CANONICAL_ZONE_COLORS,
   MAIN_ZONES,
   subZoneColor,
   zoneColor,
 } from './zonePalette'
 
 export const MAP_WIDTH = 1200
-export const MAP_HEIGHT = 740
+export const MAP_HEIGHT = 860
 
-const OUTER_X = 20
-const OUTER_W = MAP_WIDTH - OUTER_X * 2 // 1160
+// 展台区物理排布几何（严格对齐场地平面图）
+const BOOTH_W = 66
+const BOOTH_H = 34
+const PAIR_INNER_GAP = 2
+const PAIR_W = BOOTH_W * 2 + PAIR_INNER_GAP // 134
+const PAIR_GAP = 31 // 双联组间距（含两侧展翼各 ~10px，保留清晰过道）
+const PAIR_STEP = PAIR_W + PAIR_GAP // 165
+const PAIR_ORIGIN_X = 224 // 左起第 1 组（r-10 / r-9）起点 X
+const ROW_ORIGIN_Y = 258 // 第 1 排展台矩形顶部 Y
+const ROW_PITCH = 72 // 排间距
 
-const TOP_Y = 16
-const TOP_H = 354 // y: 16..370
-const TOP_HEADER_H = 42
-const TOP_PAD = 16
-const SUB_GAP = 16
+// 超过 54 展台时的展区兜底区域（严格落在主展厅中心地面内）
+const FLOOR_GRID_BOX = { x: 214, y: 244, w: 818, h: 430 }
 
-const CORRIDOR_Y = 382
-const CORRIDOR_H = 62 // y: 382..444
+const ZONE_SORT_ORDER = {
+  'AI全栈:辅助研发': 0,
+  'AI全栈:基础设施': 1,
+  'AI全栈:应用': 2,
+  安全: 3,
+  生态: 4,
+  综合: 5,
+}
 
-const BOTTOM_Y = 456
-const BOTTOM_H = 256 // y: 456..712
-const ZONE_GAP = 18
+/** 构造 54 个物理展位与 27 组双联展台几何 */
+function createVenueGeometry() {
+  const slots = []
+  const pairs = []
 
-const ISLAND_HEADER_H = 36
-const ISLAND_PAD_X = 12
-const ISLAND_PAD_Y = 12
-const CELL_GAP = 9
-const MAX_CELL_W = 108
-const MAX_CELL_H = 52
+  // 第 1~5 排（每排 5 组，自左向右为 (10,9), (8,7), (6,5), (4,3), (2,1)）
+  for (let row = 1; row <= 5; row++) {
+    const y = ROW_ORIGIN_Y + (row - 1) * ROW_PITCH
+    for (let pairIdx = 0; pairIdx < 5; pairIdx++) {
+      const pairX = PAIR_ORIGIN_X + pairIdx * PAIR_STEP
+      const leftCol = 10 - pairIdx * 2
+      const rightCol = leftCol - 1
+      const leftId = `${row}-${leftCol}`
+      const rightId = `${row}-${rightCol}`
+
+      pairs.push({
+        key: `pair-${row}-${pairIdx}`,
+        row,
+        pairIdx,
+        x: pairX,
+        y,
+        w: PAIR_W,
+        h: BOOTH_H,
+        leftId,
+        rightId,
+      })
+
+      slots.push({
+        slotId: leftId,
+        row,
+        col: leftCol,
+        pairIdx,
+        side: 'left',
+        x: pairX,
+        y,
+        w: BOOTH_W,
+        h: BOOTH_H,
+      })
+      slots.push({
+        slotId: rightId,
+        row,
+        col: rightCol,
+        pairIdx,
+        side: 'right',
+        x: pairX + BOOTH_W + PAIR_INNER_GAP,
+        y,
+        w: BOOTH_W,
+        h: BOOTH_H,
+      })
+    }
+  }
+
+  // 第 6 排（仅右侧 2 组：对齐 pairIdx=3 (6-4, 6-3) 和 pairIdx=4 (6-2, 6-1)）
+  const row6Y = ROW_ORIGIN_Y + 5 * ROW_PITCH
+  for (let pairIdx = 3; pairIdx <= 4; pairIdx++) {
+    const pairX = PAIR_ORIGIN_X + pairIdx * PAIR_STEP
+    const leftCol = 10 - pairIdx * 2 // pairIdx=3 -> 4, pairIdx=4 -> 2
+    const rightCol = leftCol - 1 // pairIdx=3 -> 3, pairIdx=4 -> 1
+    const leftId = `6-${leftCol}`
+    const rightId = `6-${rightCol}`
+
+    pairs.push({
+      key: `pair-6-${pairIdx}`,
+      row: 6,
+      pairIdx,
+      x: pairX,
+      y: row6Y,
+      w: PAIR_W,
+      h: BOOTH_H,
+      leftId,
+      rightId,
+    })
+
+    slots.push({
+      slotId: leftId,
+      row: 6,
+      col: leftCol,
+      pairIdx,
+      side: 'left',
+      x: pairX,
+      y: row6Y,
+      w: BOOTH_W,
+      h: BOOTH_H,
+    })
+    slots.push({
+      slotId: rightId,
+      row: 6,
+      col: rightCol,
+      pairIdx,
+      side: 'right',
+      x: pairX + BOOTH_W + PAIR_INNER_GAP,
+      y: row6Y,
+      w: BOOTH_W,
+      h: BOOTH_H,
+    })
+  }
+
+  return { slots, pairs }
+}
+
+const { slots: RAW_VENUE_SLOTS, pairs: RAW_VENUE_PAIRS } = createVenueGeometry()
+
+export const VENUE_SLOTS = Object.freeze(RAW_VENUE_SLOTS)
+export const VENUE_PAIRS = Object.freeze(RAW_VENUE_PAIRS)
+
+const SLOT_BY_ID = new Map(RAW_VENUE_SLOTS.map((slot) => [slot.slotId, slot]))
+
+// 默认空闲展位分配顺序：按真实编号 1-1 → 1-10 → 2-1 → ... → 6-4
+const NATURAL_ALLOCATION_SLOTS = [...RAW_VENUE_SLOTS].sort((a, b) =>
+  a.row !== b.row ? a.row - b.row : a.col - b.col,
+)
+
+/** 解析展台号是否对应场地 54 个物理展位（支持 1-1、1-01、1_1、6-4 等写法） */
+export function parseVenueSlotId(rawId) {
+  const m = String(rawId || '').match(/^\s*([1-6])\s*[-_—–]\s*0?([1-9]|10)\s*$/)
+  if (!m) return null
+  const row = Number(m[1])
+  const col = Number(m[2])
+  const key = `${row}-${col}`
+  return SLOT_BY_ID.has(key) ? key : null
+}
+
+/** 场馆固定建筑与功能区地标（与真实场地布局图一一对应） */
+export const VENUE_LANDMARKS = Object.freeze({
+  hall: { x: 96, y: 52, w: 958, h: 778 },
+  visitorCheckin: { x: 672, y: 8, w: 244, h: 32, label: '参展人员签到区' },
+  stage: { x: 204, y: 64, w: 726, h: 56, label: '舞台 + 签约台' },
+  stageDivider: { x1: 156, x2: 1036, y: 129 },
+  signingReg: { x: 104, y: 64, w: 40, h: 170, label: '签约登记' },
+  audience: {
+    rows: 3,
+    cols: 27,
+    startX: 196,
+    startY: 142,
+    seatW: 20,
+    seatH: 14,
+    gapX: 8,
+    gapY: 10,
+  },
+  signingTalk: {
+    cx: 132,
+    r: 22,
+    circlesY: [298, 356, 414],
+    braceX: 162,
+    labelX: 184,
+    label: '签约沟通区',
+  },
+  exhibitorCheckin: { x: 1106, y: 356, w: 46, h: 178, label: '摊主签到区' },
+  teaArea: { x: 186, y: 706, w: 354, h: 38, label: '茶歇区域  4张桌子' },
+  giftArea: { x: 602, y: 706, w: 354, h: 38, label: '签约奖 + 参展礼' },
+  controlRoom: { x: 16, y: 678, w: 116, h: 152, titleEn: 'CONTROL RM', titleCn: '控制室' },
+  foodPrep: { x: 1054, y: 678, w: 130, h: 152, titleEn: 'FOOD PREP', titleCn: '备餐间' },
+})
 
 function compareBoothId(a, b) {
   return String(a.id || '').localeCompare(String(b.id || ''), 'zh-CN', { numeric: true })
@@ -49,255 +204,165 @@ function normalizeBoothBucket(booth) {
   const z = MAIN_ZONES.includes(booth.zone) ? booth.zone : '综合'
   if (z === AI_STACK_ZONE) {
     const sz = AI_STACK_SUB_ZONES.includes(booth.sub_zone) ? booth.sub_zone : '应用'
-    return { zone: AI_STACK_ZONE, subZone: sz }
+    return { zone: AI_STACK_ZONE, subZone: sz, orderKey: `${AI_STACK_ZONE}:${sz}` }
   }
-  return { zone: z, subZone: '' }
+  return { zone: z, subZone: '', orderKey: z }
+}
+
+function boothColor(allBooths, booth) {
+  const { zone, subZone } = normalizeBoothBucket(booth)
+  return zone === AI_STACK_ZONE ? subZoneColor(subZone) : zoneColor(allBooths, zone)
 }
 
 function floor2(value) {
   return Math.floor((value + 1e-9) * 100) / 100
 }
 
-/** 根据岛宽与展台数选出最接近黄金矩形比例（~1.85:1）且不越界的网格列数 */
-function chooseGrid(count, innerW, innerH) {
-  if (count <= 0 || innerW <= 0 || innerH <= 0) {
-    return { cols: 1, rows: 1, cellW: 0, cellH: 0, gapX: 0, gapY: 0 }
-  }
+/** 超过 54 展台时的高密度兜底排座，确保严格落在主展厅地面框内且互不重叠 */
+function layoutDenseFallback(sortedBooths, allBooths) {
+  const count = sortedBooths.length
+  const { x: innerX, y: innerY, w: innerW, h: innerH } = FLOOR_GRID_BOX
   let best = null
-  for (let cols = 1; cols <= count; cols++) {
-    const rows = Math.ceil(count / cols)
-    const rawW = (innerW - (cols - 1) * CELL_GAP) / cols
-    const rawH = (innerH - (rows - 1) * CELL_GAP) / rows
-    if (rawW <= 12 || rawH <= 12) continue
-    const cellW = Math.min(MAX_CELL_W, rawW)
-    const cellH = Math.min(MAX_CELL_H, rawH)
-    // 希望宽高比接近 1.85，且单元面积尽量大
-    const ratioPenalty = Math.abs(cellW / cellH - 1.85)
-    const score = cellW * cellH - ratioPenalty * 260
-    if (!best || score > best.score) {
-      best = { cols, rows, cellW, cellH, gapX: CELL_GAP, gapY: CELL_GAP, score }
-    }
-  }
-  if (best) return best
 
-  // 极端高密度兜底：自适应缩小间距且绝不向上钳位 cellW/cellH，确保严格落在岛内且互不重叠
-  let fallback = null
   for (let cols = 1; cols <= count; cols++) {
     const rows = Math.ceil(count / cols)
-    const gapX = cols > 1 ? Math.min(CELL_GAP, Math.max(0, (innerW / cols) * 0.18)) : 0
-    const gapY = rows > 1 ? Math.min(CELL_GAP, Math.max(0, (innerH / rows) * 0.18)) : 0
+    const gapX = cols > 1 ? Math.min(8, Math.max(0, (innerW / cols) * 0.14)) : 0
+    const gapY = rows > 1 ? Math.min(8, Math.max(0, (innerH / rows) * 0.14)) : 0
     const rawW = (innerW - (cols - 1) * gapX) / cols
     const rawH = (innerH - (rows - 1) * gapY) / rows
     if (rawW <= 0 || rawH <= 0) continue
-    const cellW = Math.min(MAX_CELL_W, rawW)
-    const cellH = Math.min(MAX_CELL_H, rawH)
+    const cellW = Math.min(BOOTH_W, rawW)
+    const cellH = Math.min(BOOTH_H, rawH)
     const area = cellW * cellH
-    const ratioPenalty = Math.abs(cellW / cellH - 1.85)
-    const score = area - ratioPenalty * Math.min(260, area * 0.15)
-    if (!fallback || score > fallback.score) {
-      fallback = { cols, rows, cellW, cellH, gapX, gapY, score }
+    const ratioPenalty = Math.abs(cellW / cellH - 1.9)
+    const score = area - ratioPenalty * Math.min(180, area * 0.15)
+    if (!best || score > best.score) {
+      best = { cols, rows, cellW, cellH, gapX, gapY, score }
     }
   }
-  if (fallback) return fallback
 
-  const cols = Math.max(1, Math.ceil(Math.sqrt(count)))
+  const cols = best ? best.cols : Math.max(1, Math.ceil(Math.sqrt(count)))
   const rows = Math.ceil(count / cols)
-  return {
-    cols,
-    rows,
-    cellW: Math.min(MAX_CELL_W, innerW / cols),
-    cellH: Math.min(MAX_CELL_H, innerH / rows),
-    gapX: 0,
-    gapY: 0,
-  }
-}
-
-/** 按权重在 totalWidth 中分配各段宽度，保证最小宽度不低于 minWidth（除非 minWidth 总和超过可用宽） */
-function allocateWidths(items, totalWidth, gap, minWidth) {
-  if (!items.length) return []
-  const available = Math.max(0, totalWidth - gap * Math.max(0, items.length - 1))
-  const weights = items.map((item) => Math.max(4, item.count + 2))
-  const weightSum = weights.reduce((acc, w) => acc + w, 0)
-  const widths = weights.map((w) => Math.max(minWidth, (available * w) / weightSum))
-
-  const sum = widths.reduce((acc, w) => acc + w, 0)
-  const excess = sum - available
-  if (excess > 1e-6) {
-    if (minWidth * items.length >= available) {
-      const scale = sum > 0 ? available / sum : 0
-      for (let i = 0; i < widths.length; i++) {
-        widths[i] *= scale
-      }
-    } else {
-      // 仅对宽度大于 minWidth 的富余项按富余量等比例缩减，保证不低于 minWidth
-      const totalSurplus = widths.reduce((acc, w) => acc + Math.max(0, w - minWidth), 0)
-      if (totalSurplus > 0) {
-        const keepRatio = Math.max(0, (totalSurplus - excess) / totalSurplus)
-        for (let i = 0; i < widths.length; i++) {
-          if (widths[i] > minWidth) {
-            widths[i] = minWidth + (widths[i] - minWidth) * keepRatio
-          }
-        }
-      }
-    }
-  }
-  return widths
-}
-
-function layoutIslandBooths(booths, box, color) {
-  const innerX = box.x + ISLAND_PAD_X
-  const innerY = box.y + ISLAND_HEADER_H + ISLAND_PAD_Y
-  const innerW = Math.max(0, box.w - ISLAND_PAD_X * 2)
-  const innerH = Math.max(0, box.h - ISLAND_HEADER_H - ISLAND_PAD_Y * 2)
-
-  const sorted = [...booths].sort(compareBoothId)
-  if (!sorted.length) return []
-
-  const grid = chooseGrid(sorted.length, innerW, innerH)
-  const cols = grid.cols
-  const rows = Math.ceil(sorted.length / cols)
-  const cellW = floor2(grid.cellW)
-  const cellH = floor2(grid.cellH)
-  const gapX = floor2(grid.gapX)
-  const gapY = floor2(grid.gapY)
+  const cellW = floor2(best ? best.cellW : innerW / cols)
+  const cellH = floor2(best ? best.cellH : innerH / rows)
+  const gapX = floor2(best ? best.gapX : 0)
+  const gapY = floor2(best ? best.gapY : 0)
   const usedW = cols * cellW + (cols - 1) * gapX
   const usedH = rows * cellH + (rows - 1) * gapY
   const offsetX = floor2(innerX + Math.max(0, (innerW - usedW) / 2))
   const offsetY = floor2(innerY + Math.max(0, (innerH - usedH) / 2))
 
-  return sorted.map((booth, index) => {
+  return sortedBooths.map((booth, index) => {
     const col = index % cols
     const row = Math.floor(index / cols)
     return {
       booth,
+      slotId: null,
       x: Number((offsetX + col * (cellW + gapX)).toFixed(2)),
       y: Number((offsetY + row * (cellH + gapY)).toFixed(2)),
       w: cellW,
       h: cellH,
-      color,
+      color: boothColor(allBooths, booth),
     }
   })
 }
 
 export function buildStructuredFloorLayout(booths = []) {
-  const subBuckets = Object.fromEntries(AI_STACK_SUB_ZONES.map((sz) => [sz, []]))
-  const bottomBuckets = { 安全: [], 生态: [], 综合: [] }
+  const counts = {
+    total: booths.length,
+    zones: { AI全栈: 0, 安全: 0, 生态: 0, 综合: 0 },
+    subZones: { 辅助研发: 0, 基础设施: 0, 应用: 0 },
+  }
 
   for (const booth of booths) {
     const { zone, subZone } = normalizeBoothBucket(booth)
+    counts.zones[zone] += 1
     if (zone === AI_STACK_ZONE) {
-      subBuckets[subZone].push(booth)
-    } else {
-      bottomBuckets[zone].push(booth)
+      counts.subZones[subZone] += 1
     }
   }
 
-  // 上半区：AI全栈外框 + 3 个子区岛
-  const aiInnerX = OUTER_X + TOP_PAD
-  const aiInnerY = TOP_Y + TOP_HEADER_H
-  const aiInnerW = OUTER_W - TOP_PAD * 2
-  const aiInnerH = TOP_H - TOP_HEADER_H - TOP_PAD
+  const denseOverflow = booths.length > RAW_VENUE_SLOTS.length
 
-  const subMeta = AI_STACK_SUB_ZONES.map((sz) => ({
-    subZone: sz,
-    count: subBuckets[sz].length,
-  }))
-  const subWidths = allocateWidths(subMeta, aiInnerW, SUB_GAP, 220)
-
-  let cursorX = aiInnerX
-  const subZones = subMeta.map((item, idx) => {
-    const w = subWidths[idx]
-    const box = {
-      x: Number(cursorX.toFixed(2)),
-      y: aiInnerY,
-      w: Number(w.toFixed(2)),
-      h: aiInnerH,
-    }
-    cursorX += w + SUB_GAP
-    const color = subZoneColor(item.subZone)
+  if (denseOverflow) {
+    const sorted = [...booths].sort((a, b) => {
+      const ka = ZONE_SORT_ORDER[normalizeBoothBucket(a).orderKey] ?? 99
+      const kb = ZONE_SORT_ORDER[normalizeBoothBucket(b).orderKey] ?? 99
+      if (ka !== kb) return ka - kb
+      return compareBoothId(a, b)
+    })
     return {
-      key: `${AI_STACK_ZONE}:${item.subZone}`,
-      zone: AI_STACK_ZONE,
-      subZone: item.subZone,
-      title: item.subZone,
-      color,
-      box,
-      count: item.count,
-      booths: layoutIslandBooths(subBuckets[item.subZone], box, color),
+      viewBox: { width: MAP_WIDTH, height: MAP_HEIGHT },
+      landmarks: VENUE_LANDMARKS,
+      pairs: [],
+      slots: [],
+      emptySlots: [],
+      booths: layoutDenseFallback(sorted, booths),
+      denseOverflow: true,
+      counts,
+    }
+  }
+
+  // 1. 优先将展台编号与场地 54 物理展位（1-1 ~ 6-4）精确匹配的展台落位
+  const assignedBySlot = new Map()
+  const unassigned = []
+
+  for (const booth of booths) {
+    const matchedSlotId = parseVenueSlotId(booth.id)
+    if (matchedSlotId && !assignedBySlot.has(matchedSlotId)) {
+      assignedBySlot.set(matchedSlotId, booth)
+    } else {
+      unassigned.push(booth)
+    }
+  }
+
+  // 2. 其余非 r-c 编号展台（如演示数据 A12/B03/C10）按展区分组有序落入剩余空闲展位
+  unassigned.sort((a, b) => {
+    const ka = ZONE_SORT_ORDER[normalizeBoothBucket(a).orderKey] ?? 99
+    const kb = ZONE_SORT_ORDER[normalizeBoothBucket(b).orderKey] ?? 99
+    if (ka !== kb) return ka - kb
+    return compareBoothId(a, b)
+  })
+
+  const freeSlots = NATURAL_ALLOCATION_SLOTS.filter((slot) => !assignedBySlot.has(slot.slotId))
+  for (let i = 0; i < unassigned.length && i < freeSlots.length; i++) {
+    assignedBySlot.set(freeSlots[i].slotId, unassigned[i])
+  }
+
+  const slots = RAW_VENUE_SLOTS.map((slot) => {
+    const booth = assignedBySlot.get(slot.slotId) || null
+    return {
+      ...slot,
+      booth,
+      occupied: Boolean(booth),
+      color: booth ? boothColor(booths, booth) : null,
     }
   })
 
-  // 下半区：安全 / 生态 / 综合 3 个独立展区岛
-  const bottomNames = ['安全', '生态', '综合']
-  const bottomMeta = bottomNames.map((z) => ({
-    zone: z,
-    count: bottomBuckets[z].length,
-  }))
-  const bottomWidths = allocateWidths(bottomMeta, OUTER_W, ZONE_GAP, 260)
+  const positionedBooths = slots
+    .filter((slot) => slot.occupied)
+    .map((slot) => ({
+      booth: slot.booth,
+      slotId: slot.slotId,
+      row: slot.row,
+      col: slot.col,
+      x: slot.x,
+      y: slot.y,
+      w: slot.w,
+      h: slot.h,
+      color: slot.color,
+    }))
 
-  cursorX = OUTER_X
-  const bottomZones = bottomMeta.map((item, idx) => {
-    const w = bottomWidths[idx]
-    const box = {
-      x: Number(cursorX.toFixed(2)),
-      y: BOTTOM_Y,
-      w: Number(w.toFixed(2)),
-      h: BOTTOM_H,
-    }
-    cursorX += w + ZONE_GAP
-    const color = zoneColor(booths, item.zone)
-    return {
-      key: item.zone,
-      zone: item.zone,
-      subZone: '',
-      title: item.zone,
-      color,
-      box,
-      count: item.count,
-      booths: layoutIslandBooths(bottomBuckets[item.zone], box, color),
-    }
-  })
-
-  const positionedBooths = [
-    ...subZones.flatMap((sz) => sz.booths),
-    ...bottomZones.flatMap((bz) => bz.booths),
-  ]
-
-  const aiCount = AI_STACK_SUB_ZONES.reduce((sum, sz) => sum + subBuckets[sz].length, 0)
+  const emptySlots = slots.filter((slot) => !slot.occupied)
 
   return {
     viewBox: { width: MAP_WIDTH, height: MAP_HEIGHT },
-    aiStackBox: {
-      x: OUTER_X,
-      y: TOP_Y,
-      w: OUTER_W,
-      h: TOP_H,
-      title: AI_STACK_ZONE,
-      color: CANONICAL_ZONE_COLORS[AI_STACK_ZONE],
-      count: aiCount,
-    },
-    corridor: {
-      x: OUTER_X,
-      y: CORRIDOR_Y,
-      w: OUTER_W,
-      h: CORRIDOR_H,
-    },
-    subZones,
-    bottomZones,
+    landmarks: VENUE_LANDMARKS,
+    pairs: RAW_VENUE_PAIRS,
+    slots,
+    emptySlots,
     booths: positionedBooths,
-    counts: {
-      total: booths.length,
-      zones: {
-        AI全栈: aiCount,
-        安全: bottomBuckets['安全'].length,
-        生态: bottomBuckets['生态'].length,
-        综合: bottomBuckets['综合'].length,
-      },
-      subZones: {
-        辅助研发: subBuckets['辅助研发'].length,
-        基础设施: subBuckets['基础设施'].length,
-        应用: subBuckets['应用'].length,
-      },
-    },
+    denseOverflow: false,
+    counts,
   }
 }
