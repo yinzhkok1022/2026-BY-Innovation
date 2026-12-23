@@ -248,12 +248,27 @@ def _join(lines: list[str]) -> str:
     return "；".join(unique)
 
 
+def _match_inline_bucket(line: str) -> tuple[str, str] | None:
+    """识别单页卡片中类似「核心技术：xxx」「应用场景: xxx」的行内标签。"""
+    m = re.match(r"^\s*([^:：\n]{2,12})\s*[:：]\s*(.+)$", line)
+    if not m:
+        return None
+    label, value = m.group(1).strip(), m.group(2).strip()
+    if not value:
+        return None
+    for keywords, field in _KEYWORD_BUCKETS:
+        if any(keyword in label for keyword in keywords):
+            return field, value
+    return None
+
+
 def rule_extract(slides: list[dict]) -> dict:
-    """离线启发式:封面标题→名称,封面文本找部门,页标题关键词归桶。"""
+    """离线启发式:封面标题→名称,封面文本找部门,页标题关键词归桶(亦支持单页行内标签)。"""
     fields = {field: "" for field in TECH_FIELDS}
     cover = slides[0] if slides else {"title": "", "texts": []}
     fields["name"] = cover["title"]
 
+    buckets: dict[str, list[str]] = {field: [] for _, field in _KEYWORD_BUCKETS}
     cover_body = []
     for line in cover["texts"]:
         # 部门名常见形态:以「部」结尾(智能制造部)或含 部门/单位 标签
@@ -261,10 +276,14 @@ def rule_extract(slides: list[dict]) -> dict:
             line.endswith("部") or "部门" in line or "单位" in line
         ):
             fields["department"] = _clean_department(line)
-        else:
-            cover_body.append(line)
+            continue
+        inline = _match_inline_bucket(line)
+        if inline is not None:
+            field_name, value = inline
+            buckets[field_name].append(value)
+            continue
+        cover_body.append(line)
 
-    buckets: dict[str, list[str]] = {field: [] for _, field in _KEYWORD_BUCKETS}
     for slide in slides[1:]:
         probe = " ".join(
             x for x in (slide["title"], *(slide["texts"][:1])) if x
@@ -507,8 +526,14 @@ def match_existing_tech(
     return None
 
 
-async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
-    slides = await asyncio.to_thread(extract_slides, content)
+async def _parse_slides_internal(
+    slides: list[dict],
+    *,
+    llm_total_timeout: float = _PPT_LLM_TOTAL_TIMEOUT,
+    vision_total_timeout: float = _PPT_VISION_TOTAL_TIMEOUT,
+    vision_attempt_timeout: float = _PPT_VISION_ATTEMPT_TIMEOUT,
+    text_attempt_timeout: float = _PPT_TEXT_ATTEMPT_TIMEOUT,
+) -> tuple[dict, dict, list[dict]]:
     fields = rule_extract(slides)
     image_count = sum(len(s.get("images") or []) for s in slides)
     vision_cfg = effective_vision_connection()
@@ -523,11 +548,11 @@ async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
     if settings.mock_ai:
         return fields, meta, _collect_images(slides)
 
-    with timeout_budget(_PPT_LLM_TOTAL_TIMEOUT):
+    with timeout_budget(llm_total_timeout):
         if image_count > 0 and vision_configured:
             with timeout_budget(
-                _PPT_VISION_TOTAL_TIMEOUT,
-                attempt_seconds=_PPT_VISION_ATTEMPT_TIMEOUT,
+                vision_total_timeout,
+                attempt_seconds=vision_attempt_timeout,
             ):
                 vision_fields, captions_by_seq = await _vision_extract_raw(slides, vision_cfg)
             if vision_fields:
@@ -535,8 +560,8 @@ async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
                 return _merge_fields(fields, vision_fields), meta, _collect_images(slides, captions_by_seq)
 
         with timeout_budget(
-            _PPT_LLM_TOTAL_TIMEOUT,
-            attempt_seconds=_PPT_TEXT_ATTEMPT_TIMEOUT,
+            llm_total_timeout,
+            attempt_seconds=text_attempt_timeout,
         ):
             llm_fields = await llm_extract(slides)
         if llm_fields:
@@ -545,6 +570,11 @@ async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
 
     meta["mode"] = "rule_fallback"
     return fields, meta, _collect_images(slides)
+
+
+async def _parse_ppt_internal(content: bytes) -> tuple[dict, dict, list[dict]]:
+    slides = await asyncio.to_thread(extract_slides, content)
+    return await _parse_slides_internal(slides)
 
 
 async def parse_ppt_with_meta(content: bytes) -> tuple[dict, dict]:

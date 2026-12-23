@@ -26,6 +26,7 @@ from app.media_store import (
     validate_staged_media_items,
 )
 from app.metrics import reset_search, search_count
+from app.pdf_importer import PdfImportError, parse_pdf_bundles
 from app.ppt_importer import parse_ppt_bundle
 
 logger = logging.getLogger("app.admin")
@@ -35,10 +36,12 @@ router = APIRouter(dependencies=[Depends(require_admin)])
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-# 上传守卫:xlsx/pptx 本质是 zip 包,先验扩展名与 PK 魔数再限量读入,
+# 上传守卫:xlsx/pptx 本质是 zip 包,pdf 以 %PDF- 开头;先验扩展名与魔数再限量读入,
 # 避免 zip bomb / 改名伪装 / 超大文件全量进内存
 _MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+_MAX_PDF_UPLOAD_BYTES = 50 * 1024 * 1024
 _ZIP_MAGIC = b"PK\x03\x04"
+_PDF_MAGIC = b"%PDF-"
 
 
 async def _read_upload(file: UploadFile, ext: str) -> bytes:
@@ -51,6 +54,15 @@ async def _read_upload(file: UploadFile, ext: str) -> bytes:
         raise HTTPException(status_code=413, detail="文件超过 10MB 上限,请拆分后上传")
     if not content.startswith(_ZIP_MAGIC):
         raise HTTPException(status_code=415, detail="文件已损坏或不是有效的 Office 文件")
+    return content
+
+
+async def _read_pdf_upload(file: UploadFile) -> bytes:
+    content = await file.read(_MAX_PDF_UPLOAD_BYTES + 1)
+    if len(content) > _MAX_PDF_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="PDF 文件超过 50MB 上限,请拆分后上传")
+    if not content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(_PDF_MAGIC):
+        raise HTTPException(status_code=415, detail="文件已损坏或不是有效的 PDF 文件")
     return content
 
 
@@ -179,9 +191,70 @@ async def import_validate(file: UploadFile = File(...)):
     return validate_rows(load_library(), parsed)
 
 
+async def _build_ppt_validate_item(
+    lib: dict,
+    fields: dict,
+    meta: dict,
+    images: list[dict],
+    match: dict | None,
+    page_range: str = "",
+) -> dict:
+    staged_images = await asyncio.to_thread(stage_ppt_images, images)
+    probe_fields = dict(fields)
+    if match:
+        probe_fields["id"] = match["tech_id"]
+        row = _first_row(validate_rows(lib, {"tech": [probe_fields]}, mode="enrich"))
+    else:
+        row = _first_row(validate_rows(lib, {"tech": [probe_fields]}, mode="create"))
+    item = {
+        "fields": fields,
+        "row": row,
+        "meta": meta,
+        "images": staged_images,
+        "match": match,
+    }
+    if page_range:
+        item["page_range"] = page_range
+    return item
+
+
 @router.post("/api/admin/import/ppt/validate")
 async def import_ppt_validate(file: UploadFile = File(...)):
-    """PPT(每文件一项技术)→ 抽取字段/图片/自动匹配已有成果 → 复用校验,供管理员人工修正。"""
+    """PPT(.pptx 单成果) / PDF(.pdf 支持单成果与合集自动拆分) → 抽取字段/图片/匹配已有成果 → 校验。"""
+    filename = (file.filename or "").lower()
+    if filename.endswith(".pdf"):
+        content = await _read_pdf_upload(file)
+        lib = load_library()
+        try:
+            bundles = await parse_pdf_bundles(
+                content,
+                filename=file.filename or "",
+                lib=lib,
+            )
+        except PdfImportError as exc:
+            logger.warning("PDF 解析拦截: %s", exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 — 任何未预期解析失败按文件不可解析返回
+            logger.warning("PDF 解析失败", exc_info=True)
+            raise HTTPException(status_code=400, detail="PDF 解析失败,请确认文件未损坏且未加密") from exc
+
+        items = [
+            await _build_ppt_validate_item(
+                lib,
+                b["fields"],
+                b["meta"],
+                b["images"],
+                b["match"],
+                page_range=b.get("page_range", ""),
+            )
+            for b in bundles
+        ]
+        first = items[0]
+        return {**first, "items": items}
+
+    if not filename.endswith(".pptx"):
+        raise HTTPException(status_code=415, detail="仅支持上传 .pptx 或 .pdf 文件")
+
     content = await _read_upload(file, ".pptx")
     lib = load_library()
     try:
@@ -192,21 +265,10 @@ async def import_ppt_validate(file: UploadFile = File(...)):
         )
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合"返回
         logger.warning("PPT 解析失败", exc_info=True)
-        raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 文件") from exc
-    staged_images = await asyncio.to_thread(stage_ppt_images, images)
-    probe_fields = dict(fields)
-    if match:
-        probe_fields["id"] = match["tech_id"]
-        row = _first_row(validate_rows(lib, {"tech": [probe_fields]}, mode="enrich"))
-    else:
-        row = _first_row(validate_rows(lib, {"tech": [probe_fields]}, mode="create"))
-    return {
-        "fields": fields,
-        "row": row,
-        "meta": meta,
-        "images": staged_images,
-        "match": match,
-    }
+        raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 或 .pdf 文件") from exc
+
+    item = await _build_ppt_validate_item(lib, fields, meta, images, match)
+    return {**item, "items": [item]}
 
 
 @router.post("/api/admin/import/ppt/revalidate")

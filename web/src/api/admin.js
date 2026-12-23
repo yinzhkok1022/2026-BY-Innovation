@@ -55,8 +55,8 @@ export function commitImport(rows) {
 }
 
 export function validatePpt(file) {
-  // 视觉模型识别多张 PPT 图片耗时较长,放宽前端超时至 90s
-  return uploadForm('/admin/import/ppt/validate', file, { timeoutMs: 90_000 })
+  // 视觉模型识别多张图示及合集 PDF 并发抽取耗时较长,放宽前端超时至 180s
+  return uploadForm('/admin/import/ppt/validate', file, { timeoutMs: 180_000 })
 }
 
 export function revalidatePptCard(fields, mode = 'create') {

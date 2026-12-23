@@ -85,7 +85,7 @@ function rowClass({ row }) {
     <header class="admin-header">
       <h1>成果导入 · Excel 单表导入</h1>
       <div class="admin-header__links">
-        <router-link to="/admin/import/ppt" class="admin-header__link">PPT 导入</router-link>
+        <router-link to="/admin/import/ppt" class="admin-header__link">PPT / PDF 导入</router-link>
         <router-link to="/admin" class="admin-header__link">← 管理后台</router-link>
       </div>
     </header>

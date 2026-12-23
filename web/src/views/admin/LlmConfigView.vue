@@ -275,9 +275,9 @@ onMounted(load)
           </p>
         </el-alert>
 
-        <el-divider content-position="left">PPT 导入视觉模型（可选）</el-divider>
+        <el-divider content-position="left">PPT / PDF 导入视觉模型（可选）</el-divider>
         <p class="llm-config-page__section-desc">
-          用于 PPT 导入时识别架构图、表格截图、海报等内嵌图片并抽取技术字段；留空视觉模型名称时仅解析 PPT 文本。接口地址与 API Key 留空则自动复用上方主模型配置。
+          用于 PPT / PDF 导入时识别架构图、流程图、表格截图、扫描页等图示并抽取技术字段；留空视觉模型名称时仅解析文档文本。接口地址与 API Key 留空则自动复用上方主模型配置。
         </p>
 
         <el-form-item label="视觉模型名称">

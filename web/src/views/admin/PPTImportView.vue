@@ -27,6 +27,9 @@ function hasValidRequiredValue(key, raw) {
 }
 
 const PPT_DETAIL_KEYS = ['core_tech', 'scenarios', 'advantages', 'cases']
+const MERGE_APPEND_KEYS = ['summary', 'problems', 'core_tech', 'scenarios', 'advantages', 'cases']
+const MERGE_FILL_KEYS = ['id', 'name', 'department', 'field', 'booth_id', 'zone', 'sub_zone', 'contributor', 'onsite_experts']
+const MAX_CARD_MEDIA = 12
 
 const cards = ref([])
 const booths = ref([])
@@ -37,6 +40,7 @@ const committing = ref(false)
 const commitResult = ref(null)
 let uploadQueue = Promise.resolve()
 let unmounted = false
+let nextCardUid = 1
 
 const techById = computed(() => Object.fromEntries(techs.value.map((t) => [t.id, t])))
 const validCards = computed(() => cards.value.filter(cardValid))
@@ -180,6 +184,44 @@ function showPptDraft(card, key) {
   return draft !== String(card.fields?.[key] || '').trim()
 }
 
+function buildCardFromItem(fileName, item) {
+  const match = item.match || null
+  const hasMatchInLib = Boolean(match && techById.value[match.tech_id])
+  const initialMode = match ? 'enrich' : 'create'
+  const pptFields = { ...(item.fields || {}) }
+  const images = (item.images || []).map((img) => ({
+    ...img,
+    selected: true,
+  }))
+  const sourceType = item.meta?.source_type || (fileName.toLowerCase().endsWith('.pdf') ? 'pdf' : 'pptx')
+  const card = {
+    uid: nextCardUid++,
+    fileName,
+    sourceType,
+    pageRange: item.page_range || item.meta?.page_range || '',
+    mode: initialMode,
+    targetTechId: match?.tech_id || '',
+    match,
+    pptFields,
+    fields: { ...pptFields },
+    zoneManuallyEdited: false,
+    images,
+    keepExistingMedia: images.length === 0,
+    serverErrors: [],
+    serverWarnings: [],
+    meta: item.meta || null,
+    _timer: null,
+    _seq: 0,
+  }
+  if (initialMode === 'enrich' && hasMatchInLib) {
+    applyTargetTech(card, match.tech_id)
+  } else if (initialMode === 'enrich' && match) {
+    card.fields.id = match.tech_id
+  }
+  applyServerValidation(card, item.row)
+  return card
+}
+
 function doUpload({ file }) {
   uploadingCount.value += 1
   commitResult.value = null
@@ -188,37 +230,14 @@ function doUpload({ file }) {
       if (unmounted) return
       const result = await validatePpt(file)
       if (unmounted) return
-      const match = result.match || null
-      const hasMatchInLib = Boolean(match && techById.value[match.tech_id])
-      const initialMode = match ? 'enrich' : 'create'
-      const pptFields = { ...result.fields }
-      const images = (result.images || []).map((img) => ({
-        ...img,
-        selected: true,
-      }))
-      const card = {
-        fileName: file.name,
-        mode: initialMode,
-        targetTechId: match?.tech_id || '',
-        match,
-        pptFields,
-        fields: { ...pptFields },
-        zoneManuallyEdited: false,
-        images,
-        keepExistingMedia: images.length === 0,
-        serverErrors: [],
-        serverWarnings: [],
-        meta: result.meta || null,
-        _timer: null,
-        _seq: 0,
+      const rawItems = Array.isArray(result.items) && result.items.length
+        ? result.items
+        : [result]
+      const newCards = rawItems.map((item) => buildCardFromItem(file.name, item))
+      cards.value.push(...newCards)
+      if (newCards.length > 1) {
+        ElMessage.success(`${file.name} 已自动拆分为 ${newCards.length} 项技术成果卡片`)
       }
-      if (initialMode === 'enrich' && hasMatchInLib) {
-        applyTargetTech(card, match.tech_id)
-      } else if (initialMode === 'enrich' && match) {
-        card.fields.id = match.tech_id
-      }
-      applyServerValidation(card, result.row)
-      cards.value.push(card)
     } catch (err) {
       if (!unmounted) {
         ElMessage.error(`${file.name}: ${err.message || '解析失败'}`)
@@ -276,6 +295,83 @@ function onSubZoneChange(card) {
     card.zoneManuallyEdited = true
   }
   onCardEdit(card)
+}
+
+function appendUniqueText(base, extra) {
+  const b = String(base || '').trim()
+  const e = String(extra || '').trim()
+  if (!e) return b
+  if (!b) return e
+  if (b.includes(e)) return b
+  return `${b}；${e}`
+}
+
+function mergePageRangeText(prevRange, currRange) {
+  const a = String(prevRange || '').trim()
+  const b = String(currRange || '').trim()
+  if (!a) return b
+  if (!b) return a
+  const parseSpan = (text) => {
+    const m = text.match(/^第\s*(\d+)(?:\s*-\s*(\d+))?\s*页$/)
+    if (!m) return null
+    const start = Number(m[1])
+    const end = m[2] ? Number(m[2]) : start
+    return { start, end }
+  }
+  const s1 = parseSpan(a)
+  const s2 = parseSpan(b)
+  if (s1 && s2 && s2.start <= s1.end + 1 && s2.end >= s1.start) {
+    const start = Math.min(s1.start, s2.start)
+    const end = Math.max(s1.end, s2.end)
+    return start === end ? `第 ${start} 页` : `第 ${start}-${end} 页`
+  }
+  return `${a}、${b}`
+}
+
+function mergeCardIntoPrevious(index) {
+  if (index <= 0 || index >= cards.value.length) return
+  const prev = cards.value[index - 1]
+  const curr = cards.value[index]
+
+  for (const key of MERGE_APPEND_KEYS) {
+    prev.pptFields[key] = appendUniqueText(prev.pptFields[key], curr.pptFields[key])
+    prev.fields[key] = appendUniqueText(prev.fields[key], curr.fields[key])
+  }
+  for (const key of MERGE_FILL_KEYS) {
+    if (!String(prev.pptFields[key] || '').trim() && String(curr.pptFields[key] || '').trim()) {
+      prev.pptFields[key] = curr.pptFields[key]
+    }
+    if (!String(prev.fields[key] || '').trim() && String(curr.fields[key] || '').trim()) {
+      prev.fields[key] = curr.fields[key]
+    }
+  }
+
+  const prevHadImages = prev.images.length > 0
+  const seenKeys = new Set(prev.images.map((img) => `${img.staging_id}/${img.filename}`))
+  for (const img of curr.images) {
+    if (prev.images.length >= MAX_CARD_MEDIA) break
+    const key = `${img.staging_id}/${img.filename}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    prev.images.push({ ...img })
+  }
+  if (!prevHadImages && prev.images.length > 0 && prev.keepExistingMedia) {
+    prev.keepExistingMedia = false
+  }
+
+  prev.pageRange = mergePageRangeText(prev.pageRange, curr.pageRange)
+  if (prev.meta) {
+    prev.meta = {
+      ...prev.meta,
+      image_count: prev.images.length,
+      page_range: prev.pageRange,
+    }
+  }
+
+  cancelCardRevalidate(curr)
+  cards.value.splice(index, 1)
+  runRevalidateNow(prev)
+  ElMessage.success(`已将「${curr.pageRange || curr.fileName}」合并到上一张卡片`)
 }
 
 function removeCard(index) {
@@ -362,7 +458,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="ppt-import-page">
     <header class="admin-header">
-      <h1>PPT 导入 · 富媒体补充与新建</h1>
+      <h1>PPT / PDF 导入 · 富媒体补充与新建</h1>
       <div class="admin-header__links">
         <router-link to="/admin/llm" class="admin-header__link">大模型/视觉配置</router-link>
         <router-link to="/admin/import" class="admin-header__link">Excel 导入</router-link>
@@ -371,11 +467,13 @@ onBeforeUnmount(() => {
     </header>
 
     <el-card shadow="never" class="ppt-import-step">
-      <template #header>① 上传 PPT(每个 .pptx 文件对应一项技术成果,可批量拖入)</template>
+      <template #header>
+        ① 上传 PPT 或 PDF（.pptx 每文件一项成果；.pdf 自动识别单成果或合集并拆分，可批量拖入）
+      </template>
       <el-upload
         drag
         multiple
-        accept=".pptx"
+        accept=".pptx,.pdf"
         :show-file-list="false"
         :http-request="doUpload"
       >
@@ -383,7 +481,7 @@ onBeforeUnmount(() => {
           <AppIcon name="file" :size="36" />
         </div>
         <div class="el-upload__text">
-          拖拽文件到此处,或<em>点击选择 .pptx 文件</em>({{ uploading ? (uploadingCount > 1 ? `解析中（队列剩余 ${uploadingCount} 个）…` : '解析中…') : '自动匹配已有成果并提取图示' }})
+          拖拽文件到此处,或<em>点击选择 .pptx / .pdf 文件</em>({{ uploading ? (uploadingCount > 1 ? `解析中（队列剩余 ${uploadingCount} 个）…` : '解析中…') : '自动识别内容、匹配已有成果并提取图示' }})
         </div>
       </el-upload>
     </el-card>
@@ -393,9 +491,11 @@ onBeforeUnmount(() => {
         ② 确认关联目标、文字细节与展示图示(已有成果保留 Excel 台账,仅补充技术细节与图片)
       </template>
 
-      <div v-for="(card, index) in cards" :key="card.fileName + index" class="ppt-card">
+      <div v-for="(card, index) in cards" :key="card.uid" class="ppt-card">
         <div class="ppt-card__head">
-          <span class="ppt-card__file">{{ card.fileName }}</span>
+          <span class="ppt-card__file">
+            {{ card.fileName }}<template v-if="card.pageRange"> · {{ card.pageRange }}</template>
+          </span>
           <el-tag :type="cardValid(card) ? 'success' : 'danger'" size="small">
             {{ cardValid(card) ? '可导入' : '待补全' }}
           </el-tag>
@@ -415,9 +515,21 @@ onBeforeUnmount(() => {
           >
             自动关联 · {{ card.match.reason }}
           </el-tag>
-          <el-button link type="danger" size="small" class="ppt-card__remove" @click="removeCard(index)">
-            移除
-          </el-button>
+          <div class="ppt-card__head-actions">
+            <el-button
+              v-if="index > 0"
+              link
+              type="primary"
+              size="small"
+              data-testid="merge-prev-card-btn"
+              @click="mergeCardIntoPrevious(index)"
+            >
+              合并到上一张
+            </el-button>
+            <el-button link type="danger" size="small" @click="removeCard(index)">
+              移除
+            </el-button>
+          </div>
         </div>
 
         <div class="ppt-card__mode-bar">
@@ -602,7 +714,7 @@ onBeforeUnmount(() => {
           >
             <div
               v-for="img in card.images"
-              :key="img.id"
+              :key="`${img.staging_id}/${img.filename}`"
               :class="['ppt-media-item', { 'ppt-media-item--excluded': !img.selected }]"
             >
               <div class="ppt-media-item__preview">
@@ -623,7 +735,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <p v-else-if="!card.images.length" class="ppt-media-section__empty">
-            该 PPT 未检测到有效内容图片（已自动过滤小图标与重复母版装饰图）。
+            该文档未检测到有效内容图片（已自动过滤小图标与重复母版装饰图）。
           </p>
         </div>
       </div>
@@ -750,8 +862,11 @@ onBeforeUnmount(() => {
   color: var(--ink-900);
 }
 
-.ppt-card__remove {
+.ppt-card__head-actions {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .ppt-card__mode-bar {

@@ -78,8 +78,8 @@ const shortcuts = [
   },
   {
     badge: '智能抽取',
-    title: 'PPT 单页抽取导入',
-    desc: '上传 .pptx 自动识别标题与正文要点，人工复核补全后直接发布。',
+    title: 'PPT / PDF 导入',
+    desc: '上传 .pptx 或 .pdf（支持单成果与合集自动拆分），识别文案与图示后人工复核入库。',
     to: '/admin/import/ppt',
     tone: 'violet',
   },
@@ -109,7 +109,7 @@ async function onLogout() {
         <nav class="admin-nav">
           <router-link to="/admin">概览</router-link>
           <router-link to="/admin/import">Excel 导入</router-link>
-          <router-link to="/admin/import/ppt">PPT 导入</router-link>
+          <router-link to="/admin/import/ppt">PPT / PDF 导入</router-link>
           <router-link to="/admin/llm">大模型配置</router-link>
         </nav>
       </div>
@@ -134,7 +134,7 @@ async function onLogout() {
     <div v-if="stats" class="admin-maintenance">
       <div class="admin-maintenance__info">
         <strong>数据维护</strong>
-        <span>清空后技术成果、展台、现场专家与部门数量均归零，可直接通过 Excel 或 PPT 导入真实数据。</span>
+        <span>清空后技术成果、展台、现场专家与部门数量均归零，可直接通过 Excel 或 PPT / PDF 导入真实数据。</span>
       </div>
       <el-button
         type="danger"
