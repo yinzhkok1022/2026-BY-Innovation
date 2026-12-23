@@ -34,6 +34,7 @@ const MAX_CARD_MEDIA = 12
 const cards = ref([])
 const booths = ref([])
 const techs = ref([])
+const splitMode = ref('auto')
 const uploadingCount = ref(0)
 const uploading = computed(() => uploadingCount.value > 0)
 const committing = ref(false)
@@ -225,10 +226,11 @@ function buildCardFromItem(fileName, item) {
 function doUpload({ file }) {
   uploadingCount.value += 1
   commitResult.value = null
+  const modeAtUpload = splitMode.value
   const task = uploadQueue.then(async () => {
     try {
       if (unmounted) return
-      const result = await validatePpt(file)
+      const result = await validatePpt(file, modeAtUpload)
       if (unmounted) return
       const rawItems = Array.isArray(result.items) && result.items.length
         ? result.items
@@ -468,8 +470,25 @@ onBeforeUnmount(() => {
 
     <el-card shadow="never" class="ppt-import-step">
       <template #header>
-        ① 上传 PPT 或 PDF（.pptx 每文件一项成果；.pdf 自动识别单成果或合集并拆分，可批量拖入）
+        ① 上传 PPT 或 PDF（.pptx / .pdf 均支持单成果、合集及“一页一项技术”拆分，可批量拖入）
       </template>
+      <div class="ppt-import-page__split-bar">
+        <span class="ppt-import-page__split-label">拆分方式：</span>
+        <el-radio-group v-model="splitMode" size="small" data-testid="ppt-split-mode-group">
+          <el-radio-button value="auto">自动识别</el-radio-button>
+          <el-radio-button value="per_page">每页一项技术</el-radio-button>
+          <el-radio-button value="single">整份为一项</el-radio-button>
+        </el-radio-group>
+        <span class="ppt-import-page__split-tip">
+          {{
+            splitMode === 'per_page'
+              ? '按单页逐项拆分（自动跳过总封面、目录、致谢页与空白页）'
+              : splitMode === 'single'
+                ? '整份文件合并解析为 1 项技术成果'
+                : '自动判断单成果或合集（支持按编号、一页一卡、部门页及已有成果库标题自动拆分）'
+          }}
+        </span>
+      </div>
       <el-upload
         drag
         multiple
@@ -839,6 +858,25 @@ onBeforeUnmount(() => {
   padding: 12px;
   border-radius: 14px;
   background: #f3ecff;
+}
+
+.ppt-import-page__split-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin-bottom: 14px;
+}
+
+.ppt-import-page__split-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-700, #334155);
+}
+
+.ppt-import-page__split-tip {
+  font-size: 12.5px;
+  color: var(--ink-500, #64748b);
 }
 
 .ppt-card {

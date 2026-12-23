@@ -35,9 +35,14 @@ export function downloadTemplate() {
   return requestBlob('/admin/template', { unauthorized: onUnauthorized })
 }
 
-async function uploadForm(path, file, extraOptions = {}) {
+async function uploadForm(path, file, extraOptions = {}, extraFields = {}) {
   const form = new FormData()
   form.append('file', file)
+  for (const [key, value] of Object.entries(extraFields)) {
+    if (value !== undefined && value !== null) {
+      form.append(key, String(value))
+    }
+  }
   // FormData 交由浏览器设置 Content-Type(含 boundary),不要手工覆盖
   return adminRequest(path, { method: 'POST', body: form, ...extraOptions })
 }
@@ -54,9 +59,9 @@ export function commitImport(rows) {
   })
 }
 
-export function validatePpt(file) {
-  // 视觉模型识别多张图示及合集 PDF 并发抽取耗时较长,放宽前端超时至 180s
-  return uploadForm('/admin/import/ppt/validate', file, { timeoutMs: 180_000 })
+export function validatePpt(file, splitMode = 'auto') {
+  // 视觉模型识别多张图示及合集 PPT/PDF 并发抽取耗时较长,放宽前端超时至 180s
+  return uploadForm('/admin/import/ppt/validate', file, { timeoutMs: 180_000 }, { split_mode: splitMode })
 }
 
 export function revalidatePptCard(fields, mode = 'create') {

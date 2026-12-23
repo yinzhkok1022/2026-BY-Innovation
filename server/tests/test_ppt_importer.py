@@ -594,3 +594,91 @@ async def test_commit_rejects_duplicate_enrich_tech_id_in_same_batch(client, iso
     after = {p.name: p.read_bytes() for p in isolated_lib.glob("*.json")}
     assert after == before
 
+
+
+async def test_pptx_auto_splits_one_slide_per_tech_and_matches_library(client, isolated_lib, admin_headers):
+    """合集 PPT(一页一项技术)在 auto 模式下自动跳过总封面与致谢页,按页拆分并分别匹配库内已有成果与保留各自图示。"""
+    img1 = _make_png(400, 300, (10, 120, 220))
+    img2 = _make_png(410, 300, (220, 90, 20))
+    img3 = _make_png(420, 300, (40, 180, 90))
+    content = _build_pptx_with_media([
+        {"title": "2026 创新技术展成果汇编", "texts": ["智能制造部"]},
+        {"title": "自适应协作机器人系统", "texts": ["柔性装配协作机器人"], "images": [img1]},
+        {"title": "AI视觉质检解决方案", "texts": ["表面缺陷在线检测"], "images": [img2]},
+        {"title": "高效储能技术", "texts": ["园区微电网削峰填谷"], "images": [img3]},
+        {"title": "感谢聆听", "texts": ["欢迎交流"]},
+    ])
+    r = await upload_ppt(client, content, admin_headers, filename="北研创新技术展合集.pptx")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    items = body["items"]
+    assert len(items) == 3
+    assert [it["page_range"] for it in items] == ["第 2 页", "第 3 页", "第 4 页"]
+    assert [it["match"]["tech_id"] for it in items] == ["T001", "T002", "T003"]
+    assert all(len(it["images"]) == 1 for it in items)
+    assert all(it["row"]["action"] == "enrich" and it["row"]["status"] == "ok" for it in items)
+
+
+async def test_pptx_split_mode_per_page_and_single(client, isolated_lib, admin_headers):
+    """支持显式指定 split_mode=per_page(每页一项技术)与 single(整份为一项),且每页独立保留图示不受整份8张上限裁剪。"""
+    pages = [{"title": "2026 技术成果合集", "texts": ["研发一部"]}]
+    for i in range(1, 11):
+        pages.append({
+            "title": f"全新原型方案{i}",
+            "texts": [f"核心技术：方案{i}的关键算法", f"应用场景：产线场景{i}"],
+            "images": [_make_png(360 + i * 2, 260, (i * 20 % 255, 100, 180))],
+        })
+    pages.append({"title": "谢谢观看", "texts": []})
+    content = _build_pptx_with_media(pages)
+
+    # 1. per_page: 10 张技术页全部拆出且每张均保留各自 1 张图(总计 10 张 > 8 张单成果上限)
+    r_per = await client.post(
+        "/api/admin/import/ppt/validate",
+        files={"file": ("十项成果.pptx", content, PPT_MEDIA)},
+        data={"split_mode": "per_page"},
+        headers=admin_headers,
+    )
+    assert r_per.status_code == 200, r_per.text
+    items = r_per.json()["items"]
+    assert len(items) == 10
+    assert items[0]["fields"]["name"] == "全新原型方案1"
+    assert items[0]["fields"]["department"] == "研发一部"
+    assert items[-1]["fields"]["name"] == "全新原型方案10"
+    assert all(len(it["images"]) == 1 for it in items)
+
+    # 2. single: 强制合并为 1 项成果
+    r_single = await client.post(
+        "/api/admin/import/ppt/validate",
+        files={"file": ("十项成果.pptx", content, PPT_MEDIA)},
+        data={"split_mode": "single"},
+        headers=admin_headers,
+    )
+    assert r_single.status_code == 200, r_single.text
+    assert len(r_single.json()["items"]) == 1
+
+
+async def test_pptx_blank_layout_textbox_title_fallback(client, isolated_lib, admin_headers):
+    """使用空白版式自由文本框(无标题占位符)制作的一页一技术 PPT 也能正确提取标题并拆分。"""
+    from pptx.util import Inches
+
+    prs = Presentation()
+    blank_layout = prs.slide_layouts[6]
+    for title, desc in [
+        ("自适应协作机器人系统", "核心技术：七自由度自适应力控"),
+        ("AI视觉质检解决方案", "核心技术：少样本视觉缺陷检测"),
+    ]:
+        slide = prs.slides.add_slide(blank_layout)
+        tb_title = slide.shapes.add_textbox(Inches(0.6), Inches(0.4), Inches(8), Inches(0.8))
+        tb_title.text_frame.text = title
+        tb_body = slide.shapes.add_textbox(Inches(0.6), Inches(1.5), Inches(8), Inches(2.0))
+        tb_body.text_frame.text = desc
+
+    buf = io.BytesIO()
+    prs.save(buf)
+
+    r = await upload_ppt(client, buf.getvalue(), admin_headers, filename="自由排版合集.pptx")
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    assert len(items) == 2
+    assert [it["fields"]["name"] for it in items] == ["自适应协作机器人系统", "AI视觉质检解决方案"]
+    assert [it["match"]["tech_id"] for it in items] == ["T001", "T002"]

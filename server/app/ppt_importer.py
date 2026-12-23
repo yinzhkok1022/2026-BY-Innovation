@@ -1,4 +1,4 @@
-"""PPT 技术导入:每个 .pptx 对应一项技术成果。
+"""PPT 技术导入:支持单成果 .pptx 与多页合集/一页一技术 .pptx 自动拆分。
 
 抽取策略(混合):
 1. 离线规则启发式:提取文本框、表格与组合图形文字(封面标题→名称,页标题关键词归桶);
@@ -7,11 +7,13 @@
      通过 OpenAI 多模态协议交由视觉模型归纳字段;
    - 未配置视觉模型、无有效图片或视觉模型失败时,自动回落主文本 LLM 抽取;
    - LLM 均不可用时回落规则结果。
-3. LLM 输出仅作表单预填值,管理员确认后才入库;展台编号/技术编号永不自动生成。
+3. 支持自动拆分(auto)、每页一项技术(per_page)与整份单项(single)三种模式;
+   LLM 输出仅作表单预填值,管理员确认后才入库;展台编号/技术编号永不自动生成。
 """
 
 import asyncio
 import base64
+import copy
 import hashlib
 import io
 import logging
@@ -30,11 +32,17 @@ from app.runtime_config import effective_vision_connection
 
 logger = logging.getLogger("app.ppt_importer")
 
-# PPT 解析前端超时为 90s;后端视觉+文本回落总预算控制在 75s 内,避免前端先超时中断
+# PPT 解析前端超时为 180s;单成果预算 75s,多成果合集总预算 165s(最多 3 路并发)
 _PPT_LLM_TOTAL_TIMEOUT = 75.0
 _PPT_VISION_TOTAL_TIMEOUT = 55.0
 _PPT_VISION_ATTEMPT_TIMEOUT = 45.0
 _PPT_TEXT_ATTEMPT_TIMEOUT = 18.0
+_PPT_COLLECTION_TOTAL_TIMEOUT = 165.0
+_MAX_PPT_LLM_CONCURRENCY = 3
+_PPT_PAGE_NUM_RE = re.compile(
+    r"^(?:[-—·\s]*\d{1,3}[-—·\s]*|第\s*\d{1,3}\s*页|\d{1,3}\s*/\s*\d{1,3}|p\.?\s*\d{1,3})$",
+    re.IGNORECASE,
+)
 
 # 页标题或正文首段命中即整页归入该字段
 _KEYWORD_BUCKETS = (
@@ -155,6 +163,31 @@ def _encode_vision_image(blob: bytes) -> dict | None:
         return None
 
 
+def _remove_document_decor_images(slides: list[dict]) -> None:
+    """整份 PPT 跨页去重并剔除反复出现的母版装饰图(不做 8 张上限裁剪，供合集拆分前使用)。"""
+    slide_appearances: Counter[str] = Counter()
+    for slide in slides:
+        unique_digests = {img["digest"] for img in slide["images"]}
+        for digest in unique_digests:
+            slide_appearances[digest] += 1
+
+    decor_digests = {
+        digest
+        for digest, count in slide_appearances.items()
+        if count >= _REPEAT_DECOR_SLIDE_THRESHOLD
+    }
+    for slide in slides:
+        seen_in_slide: set[str] = set()
+        filtered = []
+        for img in slide["images"]:
+            digest = img["digest"]
+            if digest in decor_digests or digest in seen_in_slide:
+                continue
+            seen_in_slide.add(digest)
+            filtered.append(img)
+        slide["images"] = filtered
+
+
 def _select_slide_images(slides: list[dict]) -> None:
     """跨页去重、剔除反复出现的母版装饰图,并将有效图片限制在 _MAX_VISION_IMAGES 张以内。"""
     slide_appearances: Counter[str] = Counter()
@@ -199,7 +232,25 @@ def _select_slide_images(slides: list[dict]) -> None:
         ]
 
 
-def extract_slides(content: bytes) -> list[dict]:
+def _pick_fallback_slide_title(candidates: list[tuple[int, float, str]]) -> str:
+    """无标题占位符时,从自由文本框中挑选顶部/字号最大的简短标题行(跳过纯页码与行内键值)。"""
+    valid = []
+    for order, top, line in candidates:
+        cleaned = line.strip()
+        if not (2 <= len(cleaned) <= 60):
+            continue
+        if _PPT_PAGE_NUM_RE.fullmatch(cleaned):
+            continue
+        if _match_inline_bucket(cleaned) is not None:
+            continue
+        valid.append((top, order, cleaned))
+    if not valid:
+        return ""
+    valid.sort(key=lambda item: (item[0], item[1]))
+    return valid[0][2]
+
+
+def extract_slides(content: bytes, *, apply_image_limit: bool = True) -> list[dict]:
     """逐页读取标题、正文(含表格与组合图形)及有效内嵌图片;空页/无标题页原样保留。"""
     prs = Presentation(io.BytesIO(content))
     slides = []
@@ -207,7 +258,8 @@ def extract_slides(content: bytes) -> list[dict]:
         title = ""
         texts: list[str] = []
         images: list[dict] = []
-        for shape in _iter_shapes(slide.shapes):
+        textbox_candidates: list[tuple[int, float, str]] = []
+        for order, shape in enumerate(_iter_shapes(slide.shapes)):
             if shape.has_text_frame:
                 lines = [
                     p.text.strip()
@@ -218,6 +270,9 @@ def extract_slides(content: bytes) -> list[dict]:
                     title = " ".join(lines)
                 else:
                     texts.extend(lines)
+                    if lines and not shape.has_table:
+                        top_val = float(getattr(shape, "top", 0) or 0)
+                        textbox_candidates.append((order, top_val, lines[0]))
             if shape.has_table:
                 texts.extend(_extract_table_lines(shape.table))
             blob = _extract_image_blob(shape)
@@ -225,11 +280,22 @@ def extract_slides(content: bytes) -> list[dict]:
                 encoded = _encode_vision_image(blob)
                 if encoded is not None:
                     images.append(encoded)
+        if not title and textbox_candidates:
+            fallback_title = _pick_fallback_slide_title(textbox_candidates)
+            if fallback_title:
+                title = fallback_title
+                try:
+                    texts.remove(fallback_title)
+                except ValueError:
+                    pass
         for img in images:
             img["slide_no"] = no
             img["slide_title"] = title
         slides.append({"no": no, "title": title, "texts": texts, "images": images})
-    _select_slide_images(slides)
+    if apply_image_limit:
+        _select_slide_images(slides)
+    else:
+        _remove_document_decor_images(slides)
     return slides
 
 
@@ -583,12 +649,74 @@ async def parse_ppt_with_meta(content: bytes) -> tuple[dict, dict]:
     return fields, meta
 
 
+async def parse_ppt_bundles(
+    content: bytes,
+    filename: str = "",
+    lib: dict | None = None,
+    split_mode: str = "auto",
+) -> list[dict]:
+    """解析 PPT(单成果或合集/一页一技术),返回 1~N 项抽取包供路由层暂存图片与校验。"""
+    from app.pdf_importer import _format_page_range, split_document_pages
+
+    slides = await asyncio.to_thread(extract_slides, content, apply_image_limit=False)
+    groups, fallback_dept = await split_document_pages(
+        slides,
+        (),
+        split_mode=split_mode,
+        lib=lib,
+    )
+    if not groups:
+        groups = [(slides, _format_page_range(slides))]
+
+    is_multi = len(groups) > 1
+    sem = asyncio.Semaphore(_MAX_PPT_LLM_CONCURRENCY)
+
+    async def _process_group(group_slides: list[dict], page_range: str) -> dict:
+        slides_copy = copy.deepcopy(group_slides)
+        _select_slide_images(slides_copy)
+
+        async with sem:
+            fields, meta, images = await _parse_slides_internal(slides_copy)
+
+        if fallback_dept and not fields.get("department"):
+            fields["department"] = fallback_dept
+
+        meta = {
+            **meta,
+            "source_type": "pptx",
+            "page_range": page_range,
+            "page_count": len(group_slides),
+            "total_ppt_pages": len(slides),
+            "split_count": len(groups),
+        }
+        match = match_existing_tech(
+            lib,
+            filename="" if is_multi else filename,
+            extracted_name=fields.get("name", ""),
+            extracted_dept=fields.get("department", ""),
+        )
+        return {
+            "fields": fields,
+            "meta": meta,
+            "images": images,
+            "match": match,
+            "page_range": page_range if is_multi else "",
+        }
+
+    if settings.mock_ai or not is_multi:
+        return [await _process_group(g_slides, p_range) for g_slides, p_range in groups]
+
+    with timeout_budget(_PPT_COLLECTION_TOTAL_TIMEOUT):
+        tasks = [_process_group(g_slides, p_range) for g_slides, p_range in groups]
+        return list(await asyncio.gather(*tasks))
+
+
 async def parse_ppt_bundle(
     content: bytes,
     filename: str = "",
     lib: dict | None = None,
 ) -> tuple[dict, dict, list[dict], dict | None]:
-    """解析 PPT 并返回 (fields, meta, images, match) 供导入向导预填与图片筛选。"""
+    """解析单项 PPT 并返回 (fields, meta, images, match) 供兼容调用方使用。"""
     fields, meta, images = await _parse_ppt_internal(content)
     match = match_existing_tech(
         lib,

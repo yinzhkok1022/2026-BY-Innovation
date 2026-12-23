@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
@@ -28,7 +28,7 @@ from app.media_store import (
 )
 from app.metrics import reset_search, search_count
 from app.pdf_importer import PdfImportError, parse_pdf_bundles
-from app.ppt_importer import parse_ppt_bundle
+from app.ppt_importer import parse_ppt_bundles
 
 logger = logging.getLogger("app.admin")
 
@@ -221,8 +221,11 @@ async def _build_ppt_validate_item(
 
 
 @router.post("/api/admin/import/ppt/validate")
-async def import_ppt_validate(file: UploadFile = File(...)):
-    """PPT(.pptx 单成果) / PDF(.pdf 支持单成果与合集自动拆分) → 抽取字段/图片/匹配已有成果 → 校验。"""
+async def import_ppt_validate(
+    file: UploadFile = File(...),
+    split_mode: Literal["auto", "per_page", "single"] = Form("auto"),
+):
+    """PPT(.pptx) / PDF(.pdf) 支持单成果、合集自动拆分与按页拆分 → 抽取字段/图片/匹配已有成果 → 校验。"""
     filename = (file.filename or "").lower()
     if filename.endswith(".pdf"):
         content = await _read_pdf_upload(file)
@@ -232,6 +235,7 @@ async def import_ppt_validate(file: UploadFile = File(...)):
                 content,
                 filename=file.filename or "",
                 lib=lib,
+                split_mode=split_mode,
             )
         except PdfImportError as exc:
             logger.warning("PDF 解析拦截: %s", exc)
@@ -260,17 +264,29 @@ async def import_ppt_validate(file: UploadFile = File(...)):
     content = await _read_upload(file, ".pptx")
     lib = load_library()
     try:
-        fields, meta, images, match = await parse_ppt_bundle(
+        bundles = await parse_ppt_bundles(
             content,
             filename=file.filename or "",
             lib=lib,
+            split_mode=split_mode,
         )
     except Exception as exc:  # noqa: BLE001 — 任何解析失败都按"文件不符合"返回
         logger.warning("PPT 解析失败", exc_info=True)
         raise HTTPException(status_code=400, detail="PPT 解析失败,请上传 .pptx 或 .pdf 文件") from exc
 
-    item = await _build_ppt_validate_item(lib, fields, meta, images, match)
-    return {**item, "items": [item]}
+    items = [
+        await _build_ppt_validate_item(
+            lib,
+            b["fields"],
+            b["meta"],
+            b["images"],
+            b["match"],
+            page_range=b.get("page_range", ""),
+        )
+        for b in bundles
+    ]
+    first = items[0]
+    return {**first, "items": items}
 
 
 @router.post("/api/admin/import/ppt/revalidate")

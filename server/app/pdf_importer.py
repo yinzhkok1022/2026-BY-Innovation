@@ -625,6 +625,7 @@ def _split_by_toc(pages: list[dict], toc_entries: list[dict]) -> list[tuple[list
 def rule_split_pdf_pages(
     pages: list[dict],
     toc_entries: list[dict],
+    lib: dict | None = None,
 ) -> tuple[list[tuple[list[dict], str]], str]:
     """离线规则自动拆分:返回 ([(group_pages, page_range), ...], fallback_department)。"""
     if not pages:
@@ -696,7 +697,44 @@ def rule_split_pdf_pages(
         if len(groups) >= 2:
             return groups, fallback_dept
 
-    # 5. 默认作为单成果(避免把单成果多页 PPT 误切碎)
+    # 5. 若已有成果库，检测多页标题分别命中库内不同成果（精准支持无编号/无标签的“一页一技术”合集）
+    if lib and (lib.get("techs") or []):
+        matched_starts: list[int] = []
+        last_tech_id: str | None = None
+        seen_tech_ids: set[str] = set()
+        for idx, p in enumerate(content_pages):
+            title = (p.get("title") or "").strip()
+            if (
+                not title
+                or _is_section_keyword_title(title)
+                or _is_toc_page(p)
+                or _is_thank_you_page(p)
+            ):
+                continue
+            hit = ppt_importer.match_existing_tech(
+                lib,
+                extracted_name=title,
+                extracted_dept=_extract_department_hint(p),
+            )
+            if hit and hit["tech_id"] != last_tech_id and hit["tech_id"] not in seen_tech_ids:
+                matched_starts.append(idx)
+                last_tech_id = hit["tech_id"]
+                seen_tech_ids.add(hit["tech_id"])
+        if len(matched_starts) >= 2:
+            groups = []
+            for pos_i, start_idx in enumerate(matched_starts):
+                end_idx = (
+                    matched_starts[pos_i + 1]
+                    if pos_i + 1 < len(matched_starts)
+                    else len(content_pages)
+                )
+                seg = _trim_boilerplate_edges(content_pages[start_idx:end_idx])
+                if seg:
+                    groups.append((seg, _format_page_range(seg)))
+            if len(groups) >= 2:
+                return groups, fallback_dept
+
+    # 6. 默认作为单成果(避免把单成果多页 PPT 误切碎)
     trimmed_all = _trim_boilerplate_edges(pages)
     return [(trimmed_all, _format_page_range(trimmed_all))], fallback_dept
 
@@ -759,36 +797,97 @@ def _validate_llm_split(
     return groups, fallback_dept
 
 
+def _is_blank_page(page: dict) -> bool:
+    return not (
+        (page.get("title") or "").strip()
+        or any(str(t or "").strip() for t in (page.get("texts") or []))
+        or (page.get("images") or [])
+    )
+
+
+def _split_per_page(pages: list[dict]) -> tuple[list[tuple[list[dict], str]], str]:
+    """强制按每页一项技术拆分，自动跳过合集总封面、目录、致谢页与空白页。"""
+    if not pages:
+        return [], ""
+    if len(pages) == 1:
+        return [(pages, _format_page_range(pages))], ""
+
+    fallback_dept = _extract_department_hint(pages[0]) if _is_collection_cover(pages[0]) else ""
+    content_pages = list(pages)
+    if len(content_pages) > 1 and _is_collection_cover(content_pages[0]):
+        content_pages = content_pages[1:]
+    while len(content_pages) > 1 and _is_toc_page(content_pages[0]):
+        content_pages = content_pages[1:]
+    while len(content_pages) > 1 and _is_thank_you_page(content_pages[-1]):
+        content_pages = content_pages[:-1]
+
+    groups = [
+        ([p], _format_page_range([p]))
+        for p in content_pages
+        if not _is_blank_page(p) and not _is_toc_page(p) and not _is_thank_you_page(p)
+    ]
+    if not groups:
+        return [(pages, _format_page_range(pages))], fallback_dept
+    return groups, fallback_dept
+
+
 async def split_pdf_pages(
     pages: list[dict],
     toc_entries: list[dict],
+    *,
+    lib: dict | None = None,
 ) -> tuple[list[tuple[list[dict], str]], str]:
-    """全自动拆分 PDF:MOCK 模式纯规则;真实模式多页 PDF 先尝试 LLM 分组,失败回落规则。"""
+    """全自动拆分文档页:MOCK 模式纯规则;真实模式多页文档先尝试 LLM 分组,失败回落规则。"""
     if len(pages) <= 1 or settings.mock_ai:
-        return rule_split_pdf_pages(pages, toc_entries)
+        return rule_split_pdf_pages(pages, toc_entries, lib=lib)
 
     outline = _build_split_outline(pages, toc_entries)
     try:
         with timeout_budget(_PDF_SPLIT_TIMEOUT, attempt_seconds=_PDF_SPLIT_TIMEOUT):
             result = await ppt_importer.complete_json(_SPLIT_SYSTEM_PROMPT, outline, {})
     except Exception:  # noqa: BLE001 — 边界识别异常自动回落规则分组
-        logger.warning("PDF 自动拆分大模型调用失败，将回落规则分组", exc_info=True)
-        return rule_split_pdf_pages(pages, toc_entries)
+        logger.warning("文档自动拆分大模型调用失败，将回落规则分组", exc_info=True)
+        return rule_split_pdf_pages(pages, toc_entries, lib=lib)
 
     validated = _validate_llm_split(result, pages)
     if validated is not None:
         return validated
-    return rule_split_pdf_pages(pages, toc_entries)
+    return rule_split_pdf_pages(pages, toc_entries, lib=lib)
+
+
+async def split_document_pages(
+    pages: list[dict],
+    toc_entries: list[dict] = (),
+    *,
+    split_mode: str = "auto",
+    lib: dict | None = None,
+) -> tuple[list[tuple[list[dict], str]], str]:
+    """统一文档拆分入口(PDF / PPT 共用)，支持 auto / per_page / single 三种模式。"""
+    if not pages:
+        return [], ""
+    if split_mode == "single":
+        fallback_dept = _extract_department_hint(pages[0]) if _is_collection_cover(pages[0]) else ""
+        trimmed = _trim_boilerplate_edges(pages)
+        return [(trimmed, _format_page_range(trimmed))], fallback_dept
+    if split_mode == "per_page":
+        return _split_per_page(pages)
+    return await split_pdf_pages(pages, list(toc_entries), lib=lib)
 
 
 async def parse_pdf_bundles(
     content: bytes,
     filename: str = "",
     lib: dict | None = None,
+    split_mode: str = "auto",
 ) -> list[dict]:
     """解析 PDF(单成果或合集),返回 1~N 项抽取包供路由层暂存图片与校验。"""
     pages, toc_entries = await asyncio.to_thread(extract_pdf_pages, content)
-    groups, fallback_dept = await split_pdf_pages(pages, toc_entries)
+    groups, fallback_dept = await split_document_pages(
+        pages,
+        toc_entries,
+        split_mode=split_mode,
+        lib=lib,
+    )
     if not groups:
         groups = [(pages, _format_page_range(pages))]
 
