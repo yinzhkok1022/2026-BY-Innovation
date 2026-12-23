@@ -12,7 +12,7 @@ export function recommend(query, tags = [], { signal } = {}) {
   const payload = buildRecommendPayload(query, tags)
   return request('/recommend', {
     method: 'POST',
-    timeoutMs: 75_000,
+    timeoutMs: 130_000,
     signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

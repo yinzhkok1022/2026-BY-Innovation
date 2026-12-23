@@ -59,13 +59,17 @@ async function load() {
   }
 }
 
+function normalizedTimeoutSeconds() {
+  const timeoutVal = Number(form.llm_timeout_seconds)
+  return Number.isFinite(timeoutVal) ? timeoutVal : 45
+}
+
 async function onSave() {
   saving.value = true
   try {
-    const timeoutVal = Number(form.llm_timeout_seconds)
     const cfg = await saveLlmConfig({
       ...form,
-      llm_timeout_seconds: Number.isFinite(timeoutVal) ? timeoutVal : 45,
+      llm_timeout_seconds: normalizedTimeoutSeconds(),
     })
     applyConfigResponse(cfg)
     ElMessage.success('配置已保存并立即生效')
@@ -87,6 +91,7 @@ async function onTest() {
       llm_model: form.llm_model,
       llm_verify_ssl: form.llm_verify_ssl,
       llm_proxy_mode: form.llm_proxy_mode,
+      llm_timeout_seconds: normalizedTimeoutSeconds(),
     })
     probeResult.value = res
     if (res.ok) {
@@ -112,6 +117,7 @@ async function onTestVision() {
       llm_api_key: form.llm_api_key,
       llm_verify_ssl: form.llm_verify_ssl,
       llm_proxy_mode: form.llm_proxy_mode,
+      llm_timeout_seconds: normalizedTimeoutSeconds(),
       vision_base_url: form.vision_base_url,
       vision_api_key: form.vision_api_key,
       vision_model: form.vision_model,

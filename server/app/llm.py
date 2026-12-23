@@ -31,7 +31,8 @@ from app.runtime_config import is_direct_host_url
 
 _TIMEOUT_SECONDS = 45.0
 _VISION_TIMEOUT_SECONDS = 60.0
-_PROBE_TIMEOUT_SECONDS = 20.0
+_DEFAULT_PROBE_TIMEOUT_SECONDS = 20.0
+_PROBE_TIMEOUT_SECONDS = _DEFAULT_PROBE_TIMEOUT_SECONDS
 _PROBE_MAX_TOKENS = 512
 _RETRY_BACKOFF_SECONDS = 0.5
 _MIN_CALL_TIMEOUT_SECONDS = 0.2
@@ -897,6 +898,20 @@ def _extract_probe_reply(data: dict) -> str:
     raise TypeError("message 缺少有效的 content/reasoning_content")
 
 
+def _resolve_probe_timeout(timeout: float | None = None) -> float:
+    """解析连通性探测超时:优先表单覆写,其次兼容单测 monkeypatch,默认读取 settings.llm_timeout_seconds。"""
+    if timeout is not None:
+        try:
+            val = float(timeout)
+        except (TypeError, ValueError):
+            val = _default_llm_timeout()
+        if math.isfinite(val) and val > 0:
+            return max(0.05, min(120.0, val))
+    if _PROBE_TIMEOUT_SECONDS != _DEFAULT_PROBE_TIMEOUT_SECONDS:
+        return max(0.05, float(_PROBE_TIMEOUT_SECONDS))
+    return _default_llm_timeout()
+
+
 async def probe_connection(
     base_url: str,
     api_key: str,
@@ -905,9 +920,11 @@ async def probe_connection(
     with_image: bool = False,
     verify_ssl: bool | None = None,
     proxy_mode: str | None = None,
+    timeout: float | None = None,
 ) -> dict:
     """管理后台一键连通性测试:用指定参数发简短探测请求,不改写全局 settings。"""
     start = time.perf_counter()
+    probe_timeout = _resolve_probe_timeout(timeout)
     url = _chat_completions_url(base_url)
     user_content: str | list[dict] = (
         [
@@ -926,14 +943,14 @@ async def probe_connection(
     }
     used_proxy = False
     try:
-        with timeout_budget(_PROBE_TIMEOUT_SECONDS, attempt_seconds=_PROBE_TIMEOUT_SECONDS):
+        with timeout_budget(probe_timeout, attempt_seconds=probe_timeout):
             resp, used_proxy = await _post_with_proxy_fallback(
                 url,
                 {
                     "json": payload,
                     "headers": {"Authorization": f"Bearer {api_key}"},
                     "follow_redirects": False,
-                    "timeout": _PROBE_TIMEOUT_SECONDS,
+                    "timeout": probe_timeout,
                 },
                 verify_ssl=verify_ssl,
                 proxy_mode=proxy_mode,
@@ -962,7 +979,7 @@ async def probe_connection(
         return {"ok": False, "latency_ms": elapsed, "detail": detail}
     except (httpx.TimeoutException, TimeoutError, LLMTimeoutError):
         elapsed = round((time.perf_counter() - start) * 1000)
-        return {"ok": False, "latency_ms": elapsed, "detail": f"连接超时({int(_PROBE_TIMEOUT_SECONDS)}s),请检查接口地址与网络连通性"}
+        return {"ok": False, "latency_ms": elapsed, "detail": f"连接超时({probe_timeout:g}s),请检查接口地址与网络连通性"}
     except httpx.ProxyError:
         elapsed = round((time.perf_counter() - start) * 1000)
         return {"ok": False, "latency_ms": elapsed, "detail": "代理连接失败,请检查服务器代理配置(HTTP_PROXY/NO_PROXY)"}

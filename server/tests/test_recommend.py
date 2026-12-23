@@ -355,16 +355,17 @@ def test_backend_llm_budgets_stay_below_frontend_timeouts():
     """契约守护:后端各场景默认 LLM 总预算必须严格小于对应前端请求超时,防止超时倒挂。"""
     from app import chat, llm, ppt_importer, recommend
 
-    # 前端非流式 /api/recommend 与 /api/chat 超时为 75s,流式 SSE 超时为 130s(可配置上限 120s)
+    # 前端 /api/recommend、/api/chat(流式与非流式回退)超时均为 130s(可配置上限 120s)
     rec_total, rec_attempt = recommend._effective_llm_timeouts()
-    assert rec_total < 75.0
+    assert rec_total < 130.0
     assert rec_attempt <= rec_total
     assert recommend._MAX_LLM_TIMEOUT_SECONDS < 130.0
-    assert chat._CHAT_LLM_TOTAL_TIMEOUT < 75.0
+    assert chat._CHAT_LLM_TOTAL_TIMEOUT < 130.0
     if chat._CHAT_LLM_ATTEMPT_TIMEOUT is not None:
         assert chat._CHAT_LLM_ATTEMPT_TIMEOUT <= chat._CHAT_LLM_TOTAL_TIMEOUT
-    # 前端 /api/admin/llm-config/test 超时为 25s
-    assert llm._PROBE_TIMEOUT_SECONDS < 25.0
+    # 前端 /api/admin/llm-config/test 按表单/配置超时 + 10s 缓冲(上限 130s)
+    assert llm._resolve_probe_timeout() < 130.0
+    assert llm._resolve_probe_timeout(120.0) < 130.0
     # 前端 /api/admin/import/ppt/validate 超时为 90s
     assert ppt_importer._PPT_LLM_TOTAL_TIMEOUT < 90.0
     assert ppt_importer._PPT_VISION_TOTAL_TIMEOUT < ppt_importer._PPT_LLM_TOTAL_TIMEOUT

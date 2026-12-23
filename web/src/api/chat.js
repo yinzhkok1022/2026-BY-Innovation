@@ -3,7 +3,7 @@ import { ApiError, request, requestSse } from './client'
 export function chat(messages, techId, { signal } = {}) {
   return request('/chat', {
     method: 'POST',
-    timeoutMs: 75_000,
+    timeoutMs: 130_000,
     signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ messages, tech_id: techId }),

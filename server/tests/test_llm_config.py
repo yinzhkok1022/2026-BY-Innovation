@@ -674,3 +674,80 @@ async def test_llm_timeout_seconds_persistence_and_validation(client, isolated_c
     assert "llm_timeout_seconds" not in runtime_config.load_runtime()
 
 
+async def test_probe_uses_form_timeout_override(
+    client, isolated_config, admin_headers, monkeypatch
+):
+    """未保存前在表单调整超时,测试连接(主模型 & 视觉模型)应将超时透传给 probe_connection。"""
+    captured_calls = []
+
+    async def fake_probe(base_url, api_key, model, **kwargs):
+        captured_calls.append({"base_url": base_url, "model": model, "kwargs": kwargs})
+        return {"ok": True, "latency_ms": 50, "reply": "OK"}
+
+    monkeypatch.setattr("app.llm.probe_connection", fake_probe)
+    resp = await client.post("/api/admin/llm-config/test", json={
+        "target": "llm",
+        "llm_base_url": "https://api.example.com/v1",
+        "llm_api_key": "sk-test",
+        "llm_model": "MiniMax-M2.7",
+        "llm_timeout_seconds": 120,
+    }, headers=admin_headers)
+    assert resp.status_code == 200
+    assert captured_calls[-1]["kwargs"] == {"timeout": 120.0}
+
+    resp_v = await client.post("/api/admin/llm-config/test", json={
+        "target": "vision",
+        "llm_base_url": "https://api.example.com/v1",
+        "llm_api_key": "sk-test",
+        "vision_model": "qwen-vl-max",
+        "llm_timeout_seconds": 90,
+    }, headers=admin_headers)
+    assert resp_v.status_code == 200
+    assert captured_calls[-1]["kwargs"] == {"with_image": True, "timeout": 90.0}
+
+    # 越界值被 Pydantic 拒绝(422)
+    resp_bad = await client.post("/api/admin/llm-config/test", json={
+        "llm_base_url": "https://api.example.com/v1",
+        "llm_api_key": "sk-test",
+        "llm_model": "m",
+        "llm_timeout_seconds": 300,
+    }, headers=admin_headers)
+    assert resp_bad.status_code == 422
+
+
+async def test_probe_uses_saved_timeout_and_reports_effective_seconds(
+    client, isolated_config, admin_headers, monkeypatch
+):
+    """保存 120s 后,probe_connection 默认按 120s 发请求且超时提示准确反映 120s。"""
+    import httpx
+    from app import llm
+
+    save_resp = await client.post("/api/admin/llm-config", json={
+        **REAL_PAYLOAD,
+        "llm_timeout_seconds": 120,
+    }, headers=admin_headers)
+    assert save_resp.status_code == 200
+    assert settings.llm_timeout_seconds == 120.0
+
+    seen_timeouts: list[float] = []
+
+    class TimeoutClient:
+        async def post(self, url, **kwargs):
+            seen_timeouts.append(kwargs.get("timeout"))
+            raise httpx.ReadTimeout("slow reasoning")
+
+    monkeypatch.setattr(llm, "_get_client", lambda: TimeoutClient())
+    probe_resp = await client.post("/api/admin/llm-config/test", json={
+        "llm_base_url": "https://api.example.com/v1",
+        "llm_api_key": "",
+        "llm_model": "gpt-4o-mini",
+        "llm_timeout_seconds": 120,
+    }, headers=admin_headers)
+    assert probe_resp.status_code == 200
+    body = probe_resp.json()
+    assert body["ok"] is False
+    assert "120s" in body["detail"]
+    assert seen_timeouts and 119.0 <= seen_timeouts[0] <= 120.0
+
+
+

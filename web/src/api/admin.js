@@ -80,9 +80,14 @@ export function saveLlmConfig(payload) {
 }
 
 export function testLlmConfig(payload) {
+  const rawTimeout = Number(payload?.llm_timeout_seconds)
+  const timeoutSeconds =
+    Number.isFinite(rawTimeout) && rawTimeout >= 10 ? Math.min(rawTimeout, 120) : 120
+  // 预留 10 秒缓冲，确保后端先返回明确的超时诊断信息而不被前端提前中断
+  const timeoutMs = Math.round(timeoutSeconds * 1000) + 10_000
   return adminRequest('/admin/llm-config/test', {
     method: 'POST',
-    timeoutMs: 25_000,
+    timeoutMs,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })

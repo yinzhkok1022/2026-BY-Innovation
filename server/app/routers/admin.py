@@ -113,6 +113,7 @@ class LlmTestPayload(BaseModel):
     llm_model: str | None = None
     llm_verify_ssl: bool | None = None
     llm_proxy_mode: Literal["auto", "direct", "system"] | None = None
+    llm_timeout_seconds: float | None = Field(default=None, ge=10, le=120)
     vision_base_url: str | None = None
     vision_api_key: str | None = None
     vision_model: str | None = None
@@ -369,6 +370,13 @@ async def test_llm_config(body: LlmTestPayload):
         probe_kwargs["verify_ssl"] = bool(body.llm_verify_ssl)
     if body.llm_proxy_mode is not None and body.llm_proxy_mode != (eff["llm_proxy_mode"] or "auto"):
         probe_kwargs["proxy_mode"] = body.llm_proxy_mode
+    target_timeout = (
+        float(body.llm_timeout_seconds)
+        if body.llm_timeout_seconds is not None
+        else float(eff["llm_timeout_seconds"])
+    )
+    if target_timeout != float(getattr(llm.settings, "llm_timeout_seconds", 45.0)):
+        probe_kwargs["timeout"] = target_timeout
     if body.target == "vision":
         base_url = (
             (body.vision_base_url or "").strip()
